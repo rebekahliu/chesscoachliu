@@ -1,0 +1,25 @@
+.fallbackShell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.fallbackMain {
+  flex: 1;
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.fallbackCard {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 2rem 1.5rem;
+  color: var(--ink-secondary);
+  font-size: 0.94rem;
+}
