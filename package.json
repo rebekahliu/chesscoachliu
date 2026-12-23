@@ -11,9 +11,15 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "db:seed": "tsx src/db/seed.ts",
+    "db:seed:reset": "tsx src/db/seed.ts --reset",
+    "db:clear": "tsx src/db/seed.ts --clear",
+    "db:import-students": "tsx src/db/import-students.ts"
   },
   "dependencies": {
+    "@vercel/functions": "^4.0.7",
+    "@vercel/schedules": "^0.1.0",
     "dotenv": "^18.0.10",
     "drizzle-orm": "^0.45.4",
     "next": "16.5.1",

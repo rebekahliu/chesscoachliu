@@ -1,31 +1,313 @@
 import { z } from "zod";
-import { ITEM_CATEGORIES } from "./types";
+import {
+  CLASS_LOCATIONS,
+  PAYMENT_SOURCES,
+  RATING_SOURCES,
+  STUDENT_GENDERS,
+} from "./types";
 
-export const createItemSchema = z.object({
-  title: z
-    .string({ error: "Title must be a string." })
+const nullableTrimmedString = (maxLen: number, label: string) =>
+  z
+    .string({ error: `${label} must be a string.` })
     .trim()
-    .min(1, "Title cannot be empty.")
-    .max(160, "Title must be 160 characters or fewer."),
-  category: z.enum(ITEM_CATEGORIES).optional().default("general"),
+    .max(maxLen, `${label} must be ${maxLen} characters or fewer.`)
+    .nullable()
+    .optional()
+    .transform((val) => {
+      if (val === undefined) return undefined;
+      if (val === null || val === "") return null;
+      return val;
+    });
+
+const isoDateString = (label: string) =>
+  z
+    .string({ error: `${label} must be a string.` })
+    .trim()
+    .nullable()
+    .optional()
+    .refine(
+      (val) => {
+        if (val === undefined || val === null || val === "") return true;
+        return /^\d{4}-\d{2}-\d{2}$/.test(val);
+      },
+      { message: `${label} must use YYYY-MM-DD format.` }
+    )
+    .transform((val) => {
+      if (val === undefined) return undefined;
+      if (val === null || val === "") return null;
+      return val;
+    });
+
+const isoDateTimeString = (label: string) =>
+  z
+    .string({ error: `${label} is required.` })
+    .trim()
+    .min(1, `${label} is required.`)
+    .refine((val) => !Number.isNaN(Date.parse(val)), {
+      message: `${label} must be a valid date and time.`,
+    });
+
+const uniquePositiveIntArray = (label: string) =>
+  z
+    .array(
+      z
+        .number({ error: `${label} must be a number.` })
+        .int(`${label} must be a whole number.`)
+        .positive(`${label} must be positive.`)
+    )
+    .transform((ids) => Array.from(new Set(ids)));
+
+const nullableGender = z
+  .union([z.enum(STUDENT_GENDERS), z.literal("")])
+  .nullable()
+  .optional()
+  .transform((val) => {
+    if (val === undefined) return undefined;
+    if (val === null || val === "") return null;
+    return val;
+  });
+
+export const studentInputSchema = z.object({
+  name: z
+    .string({ error: "Name is required." })
+    .trim()
+    .min(1, "Name cannot be empty.")
+    .max(120, "Name must be 120 characters or fewer."),
+  gender: nullableGender,
+  uscfId: nullableTrimmedString(40, "USCF ID"),
+  chessComId: nullableTrimmedString(60, "chess.com ID"),
+  startDate: isoDateString("Start date"),
+  birthday: isoDateString("Birthday"),
+  classIds: uniquePositiveIntArray("Class ID").optional().default([]),
 });
 
-export const updateItemSchema = z
+export const studentPatchSchema = z
   .object({
-    title: z
-      .string({ error: "Title must be a string." })
+    name: z
+      .string({ error: "Name must be a string." })
       .trim()
-      .min(1, "Title cannot be empty.")
-      .max(160, "Title must be 160 characters or fewer.")
+      .min(1, "Name cannot be empty.")
+      .max(120, "Name must be 120 characters or fewer.")
       .optional(),
-    category: z.enum(ITEM_CATEGORIES).optional(),
-    completed: z.boolean().optional(),
+    gender: nullableGender,
+    uscfId: nullableTrimmedString(40, "USCF ID"),
+    chessComId: nullableTrimmedString(60, "chess.com ID"),
+    startDate: isoDateString("Start date"),
+    birthday: isoDateString("Birthday"),
+    classIds: uniquePositiveIntArray("Class ID").optional(),
   })
   .refine(
     (data) =>
-      data.title !== undefined ||
-      data.category !== undefined ||
-      data.completed !== undefined,
+      data.name !== undefined ||
+      data.gender !== undefined ||
+      data.uscfId !== undefined ||
+      data.chessComId !== undefined ||
+      data.startDate !== undefined ||
+      data.birthday !== undefined ||
+      data.classIds !== undefined,
+    { message: "Provide at least one field to update." }
+  );
+
+export const ratingInputSchema = z.object({
+  studentId: z
+    .number({ error: "Student is required." })
+    .int()
+    .positive("Student is required."),
+  source: z.enum(RATING_SOURCES, {
+    error: "Source must be USCF, USCF Official, or chess.com.",
+  }),
+  rating: z
+    .number({ error: "Rating must be a number." })
+    .int("Rating must be a whole number.")
+    .min(100, "Rating must be at least 100.")
+    .max(3500, "Rating must be 3500 or less."),
+  supplementDate: isoDateString("Supplement date"),
+  isProvisional: z
+    .boolean({ error: "Provisional must be true or false." })
+    .nullable()
+    .optional(),
+  provisionalGames: z
+    .number({ error: "Provisional games must be a number." })
+    .int("Provisional games must be a whole number.")
+    .min(0, "Provisional games cannot be negative.")
+    .max(25, "Provisional ratings have fewer than 26 games.")
+    .nullable()
+    .optional(),
+  recordedAt: isoDateTimeString("Date and time").optional(),
+});
+
+export const ratingSyncInputSchema = z.object({
+  studentId: z.number().int().positive().optional(),
+});
+
+export const uscfSyncInputSchema = ratingSyncInputSchema;
+
+export const standingInputSchema = z.object({
+  studentId: z
+    .number({ error: "Student is required." })
+    .int()
+    .positive("Student is required."),
+  type: z
+    .string({ error: "Standing type is required." })
+    .trim()
+    .min(1, "Standing type cannot be empty.")
+    .max(120, "Standing type must be 120 characters or fewer."),
+  datetime: isoDateTimeString("Date and time"),
+  ranking: z
+    .number({ error: "Ranking must be a number." })
+    .int("Ranking must be a whole number.")
+    .min(1, "Ranking must be at least 1.")
+    .max(100000, "Ranking seems too large."),
+});
+
+export const classScheduleSlotSchema = z.object({
+  dayOfWeek: z
+    .number({ error: "Weekday is required." })
+    .int("Weekday must be a whole number.")
+    .min(0, "Weekday must be between 0 (Sunday) and 6 (Saturday).")
+    .max(6, "Weekday must be between 0 (Sunday) and 6 (Saturday)."),
+  startTime: z
+    .string({ error: "Start time is required." })
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Start time must use HH:MM (24-hour) format."),
+});
+
+const uniqueScheduleSlots = z
+  .array(classScheduleSlotSchema)
+  .max(21, "A class can have at most 21 weekly time slots.")
+  .transform((slots) => {
+    const seen = new Set<string>();
+    const deduped: { dayOfWeek: number; startTime: string }[] = [];
+    for (const slot of slots) {
+      const key = `${slot.dayOfWeek}-${slot.startTime}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push({ dayOfWeek: slot.dayOfWeek, startTime: slot.startTime });
+      }
+    }
+    return deduped.sort((a, b) => {
+      const dayDiff = ((a.dayOfWeek + 6) % 7) - ((b.dayOfWeek + 6) % 7);
+      if (dayDiff !== 0) return dayDiff;
+      return a.startTime.localeCompare(b.startTime);
+    });
+  });
+
+export const classInputSchema = z.object({
+  name: z
+    .string({ error: "Class name is required." })
+    .trim()
+    .min(1, "Class name cannot be empty.")
+    .max(120, "Class name must be 120 characters or fewer."),
+  type: z
+    .string({ error: "Class type is required." })
+    .trim()
+    .min(1, "Class type cannot be empty.")
+    .max(60, "Class type must be 60 characters or fewer."),
+  location: z.enum(CLASS_LOCATIONS, {
+    error: "Location must be online or in person.",
+  }),
+  capacity: z
+    .number({ error: "Capacity must be a number." })
+    .int("Capacity must be a whole number.")
+    .min(1, "Capacity must be at least 1.")
+    .max(500, "Capacity must be 500 or less."),
+  duration: z
+    .number({ error: "Duration must be a number." })
+    .int("Duration must be a whole number.")
+    .min(15, "Duration must be at least 15 minutes.")
+    .max(480, "Duration must be 480 minutes or less."),
+  schedules: uniqueScheduleSlots.optional().default([]),
+});
+
+export const classPatchSchema = classInputSchema
+  .omit({ schedules: true })
+  .partial()
+  .extend({
+    schedules: uniqueScheduleSlots.optional(),
+  })
+  .refine(
+    (data) =>
+      data.name !== undefined ||
+      data.type !== undefined ||
+      data.location !== undefined ||
+      data.capacity !== undefined ||
+      data.duration !== undefined ||
+      data.schedules !== undefined,
+    { message: "Provide at least one field to update." }
+  );
+
+export const sessionInputSchema = z.object({
+  classId: z
+    .number({ error: "Class is required." })
+    .int()
+    .positive("Class is required."),
+  studentIds: uniquePositiveIntArray("Student ID").optional().default([]),
+  datetime: isoDateTimeString("Date and time"),
+});
+
+export const sessionPatchSchema = z
+  .object({
+    classId: z
+      .number({ error: "Class must be a number." })
+      .int()
+      .positive("Class must be positive.")
+      .nullable()
+      .optional(),
+    studentIds: uniquePositiveIntArray("Student ID").optional(),
+    datetime: isoDateTimeString("Date and time").optional(),
+  })
+  .refine(
+    (data) =>
+      data.classId !== undefined ||
+      data.studentIds !== undefined ||
+      data.datetime !== undefined,
+    { message: "Provide at least one field to update." }
+  );
+
+export const paymentInputSchema = z.object({
+  studentId: z
+    .number({ error: "Student is required." })
+    .int()
+    .positive("Student is required."),
+  datetime: isoDateTimeString("Date and time"),
+  amount: z
+    .number({ error: "Amount must be a number." })
+    .finite("Amount must be a valid number.")
+    .positive("Amount must be greater than 0.")
+    .max(1000000, "Amount seems too large.")
+    .transform((n) => Math.round(n * 100) / 100),
+  source: z.enum(PAYMENT_SOURCES, {
+    error: "Source must be paypal, zelle, or cash.",
+  }),
+});
+
+export const paymentPatchSchema = z
+  .object({
+    studentId: z
+      .number({ error: "Student must be a number." })
+      .int()
+      .positive("Student must be positive.")
+      .optional(),
+    datetime: isoDateTimeString("Date and time").optional(),
+    amount: z
+      .number({ error: "Amount must be a number." })
+      .finite("Amount must be a valid number.")
+      .positive("Amount must be greater than 0.")
+      .max(1000000, "Amount seems too large.")
+      .transform((n) => Math.round(n * 100) / 100)
+      .optional(),
+    source: z
+      .enum(PAYMENT_SOURCES, {
+        error: "Source must be paypal, zelle, or cash.",
+      })
+      .optional(),
+  })
+  .refine(
+    (data) =>
+      data.studentId !== undefined ||
+      data.datetime !== undefined ||
+      data.amount !== undefined ||
+      data.source !== undefined,
     { message: "Provide at least one field to update." }
   );
 

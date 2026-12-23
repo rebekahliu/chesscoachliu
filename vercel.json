@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/app/api/schedules/sync-uscf/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    }
+  },
+  "schedules": {
+    "sync-uscf-ratings": {
+      "schedule": "0 6 * * *",
+      "timezone": "America/Los_Angeles",
+      "function": "api/schedules/sync-uscf"
+    }
+  }
+}

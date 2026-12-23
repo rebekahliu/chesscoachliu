@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { JetBrains_Mono, Newsreader, Plus_Jakarta_Sans } from "next/font/google";
+import NavBar from "@/components/NavBar";
 import "./globals.css";
 
 const newsreader = Newsreader({
@@ -22,9 +23,9 @@ const jetBrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "chesscoachliu — Web App Starter",
+  title: "Chess Coach Liu — Coaching Tracker",
   description:
-    "Full-stack Next.js App Router, Drizzle ORM, and Neon PostgreSQL starter workspace configured for Vercel deployment.",
+    "Manage students, ratings, national standings, classes, manual sessions, and payment tracking for Chess Coach Liu.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -33,7 +34,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${newsreader.variable} ${plusJakartaSans.variable} ${jetBrainsMono.variable}`}
     >
-      <body>{children}</body>
+      <body>
+        <NavBar />
+        <main className="page-shell">{children}</main>
+      </body>
     </html>
   );
 }

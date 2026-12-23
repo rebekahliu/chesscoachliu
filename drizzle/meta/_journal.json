@@ -8,6 +8,41 @@
       "when": 1796950135357,
       "tag": "0000_broad_the_spike",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797917298446,
+      "tag": "0001_chess_coach_mvp",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797917299396,
+      "tag": "0002_drop_starter_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797920803140,
+      "tag": "0003_class_schedules",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797921820162,
+      "tag": "0004_uscf_rating_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797945229593,
+      "tag": "0005_student_gender",
+      "breakpoints": true
     }
   ]
 }
