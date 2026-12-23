@@ -47,6 +47,7 @@ export async function PATCH(
     if (parsed.data.amount !== undefined)
       updateValues.amount = parsed.data.amount.toFixed(2);
     if (parsed.data.source !== undefined) updateValues.source = parsed.data.source;
+    if (parsed.data.note !== undefined) updateValues.note = parsed.data.note;
 
     const [updated] = await db
       .update(payments)
@@ -66,6 +67,7 @@ export async function PATCH(
           datetime: updated.datetime.toISOString(),
           amount: Number(updated.amount),
           source: updated.source,
+          note: updated.note ?? null,
         },
       },
       { status: 200 }

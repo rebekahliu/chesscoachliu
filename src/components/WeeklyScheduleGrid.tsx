@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo } from "react";
 import { formatTimeRange, timeToMinutes } from "@/lib/format";
 import { WEEKDAYS, type ClassDto, type ClassScheduleDto } from "@/lib/types";
@@ -25,7 +26,7 @@ interface PositionedDayEvent extends DayEvent {
 
 const HOUR_HEIGHT = 64;
 const DEFAULT_MIN_HOUR = 9;
-const DEFAULT_MAX_HOUR = 21;
+const DEFAULT_MAX_HOUR = 23;
 
 function formatHourLabel(hour24: number): string {
   if (hour24 === 0 || hour24 === 24) return "12 AM";
@@ -184,7 +185,7 @@ export default function WeeklyScheduleGrid({
         <div>
           <h2 className="card-title">Typical Week</h2>
           <span className="card-subtitle tabular">
-            {totalSlots} weekly slot{totalSlots === 1 ? "" : "s"}
+            {totalSlots} weekly slot{totalSlots === 1 ? "" : "s"} · Pacific Time
             {unscheduledClasses.length > 0
               ? ` · ${unscheduledClasses.length} flexible`
               : ""}
@@ -200,6 +201,9 @@ export default function WeeklyScheduleGrid({
             Online
           </span>
           <span className="week-legend-hint">Click any slot to edit</span>
+          <Link href="/calendar" className="btn btn-secondary btn-sm">
+            Open Weekly Calendar →
+          </Link>
         </div>
       </div>
 
@@ -208,7 +212,7 @@ export default function WeeklyScheduleGrid({
           <div className="empty-state-title">No recurring slots scheduled</div>
           <p className="empty-state-desc" style={{ marginBottom: 0 }}>
             Add a weekday and start time on any class above to populate your
-            Monday–Sunday overview.
+            Sunday–Saturday overview.
           </p>
         </div>
       ) : (

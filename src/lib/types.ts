@@ -28,14 +28,28 @@ export const PAYMENT_SOURCES = ["paypal", "zelle", "cash"] as const;
 export type PaymentSource = (typeof PAYMENT_SOURCES)[number];
 
 export const WEEKDAYS = [
+  { value: 0, short: "Sun", label: "Sunday" },
   { value: 1, short: "Mon", label: "Monday" },
   { value: 2, short: "Tue", label: "Tuesday" },
   { value: 3, short: "Wed", label: "Wednesday" },
   { value: 4, short: "Thu", label: "Thursday" },
   { value: 5, short: "Fri", label: "Friday" },
   { value: 6, short: "Sat", label: "Saturday" },
-  { value: 0, short: "Sun", label: "Sunday" },
 ] as const;
+
+export const SCHEDULE_OVERRIDE_KINDS = [
+  "reschedule",
+  "cancel",
+  "irregular",
+] as const;
+export type ScheduleOverrideKind = (typeof SCHEDULE_OVERRIDE_KINDS)[number];
+
+export const AVAILABILITY_OVERRIDE_KINDS = [
+  "available",
+  "unavailable",
+] as const;
+export type AvailabilityOverrideKind =
+  (typeof AVAILABILITY_OVERRIDE_KINDS)[number];
 
 export interface ClassScheduleDto {
   id: number;
@@ -156,6 +170,8 @@ export interface SessionDto {
   studentIds: number[];
   students: RefItem[];
   datetime: string;
+  pricePerStudentOverride: number | null;
+  effectiveRatePerStudent: number;
 }
 
 export interface PaymentDto {
@@ -165,6 +181,77 @@ export interface PaymentDto {
   datetime: string;
   amount: number;
   source: PaymentSource;
+  note: string | null;
+}
+
+export type BalanceStatus = "owes" | "overpaid" | "settled";
+
+export interface StudentMonthSessionDto {
+  sessionId: number;
+  datetime: string;
+  classId: number | null;
+  className: string | null;
+  classLocation: ClassLocation | null;
+  classDuration: number | null;
+  attendeeCount: number;
+  rate: number;
+  isCustomRate: boolean;
+}
+
+export interface StudentMonthlyBalanceDto {
+  studentId: number;
+  studentName: string;
+  priorBalance: number;
+  monthSessionCount: number;
+  monthCharged: number;
+  monthPaid: number;
+  endingBalance: number;
+  status: BalanceStatus;
+  hasActivityOrBalance: boolean;
+  sessions: StudentMonthSessionDto[];
+  payments: PaymentDto[];
+}
+
+export interface MonthlyBookkeepingKpisDto {
+  earned: number;
+  collected: number;
+  totalOwed: number;
+  totalOverpaid: number;
+  owesCount: number;
+  overpaidCount: number;
+  settledActiveCount: number;
+  activeStudentCount: number;
+  sessionCount: number;
+  attendanceCount: number;
+  bySource: Record<PaymentSource, number>;
+}
+
+export interface MonthlyEarningsDto {
+  month: string;
+  sessionCount: number;
+  attendanceCount: number;
+  earned: number;
+  collected: number;
+  bySource: Record<PaymentSource, number>;
+}
+
+export interface YearlyEarningsDto {
+  year: string;
+  sessionCount: number;
+  attendanceCount: number;
+  earned: number;
+  collected: number;
+  bySource: Record<PaymentSource, number>;
+}
+
+export interface PaymentsBookkeepingPayloadDto {
+  selectedMonth: string;
+  currentMonth: string;
+  studentRows: StudentMonthlyBalanceDto[];
+  kpis: MonthlyBookkeepingKpisDto;
+  monthPayments: PaymentDto[];
+  monthlyEarnings: MonthlyEarningsDto[];
+  yearlyEarnings: YearlyEarningsDto[];
 }
 
 export interface StudentSummaryDto {
@@ -205,6 +292,8 @@ export interface StudentDetailDto {
   sessions: SessionDto[];
   payments: PaymentDto[];
   totalPaid: number;
+  totalCharged: number;
+  currentBalance: number;
   createdAt: string;
 }
 
@@ -223,4 +312,117 @@ export interface PaymentSummaryDto {
   totalPaid: number;
   paidThisMonth: number;
   bySource: Record<PaymentSource, number>;
+}
+
+export interface AvailabilityRuleDto {
+  id: number;
+  dayOfWeek: number;
+  startTime: string;
+  endTime: string;
+}
+
+export interface AvailabilityOverrideDto {
+  id: number;
+  seriesId: string | null;
+  seriesCount?: number;
+  date: string;
+  startTime: string;
+  endTime: string;
+  kind: AvailabilityOverrideKind;
+  note: string | null;
+}
+
+export interface ScheduleOverrideDto {
+  id: number;
+  seriesId: string | null;
+  kind: ScheduleOverrideKind;
+  classId: number | null;
+  classScheduleId: number | null;
+  studentId: number | null;
+  title: string | null;
+  location: ClassLocation | null;
+  originalDate: string | null;
+  targetDate: string | null;
+  targetStartTime: string | null;
+  duration: number | null;
+  note: string | null;
+}
+
+export interface TimeIntervalDto {
+  startMin: number;
+  endMin: number;
+  startTime: string;
+  endTime: string;
+  durationMin: number;
+}
+
+export type CalendarEventSource = "permanent" | "rescheduled" | "irregular";
+
+export interface CalendarEventDto {
+  key: string;
+  source: CalendarEventSource;
+  date: string;
+  dayOfWeek: number;
+  startTime: string;
+  startMin: number;
+  endMin: number;
+  duration: number;
+  title: string;
+  classId: number | null;
+  className: string | null;
+  classType: string | null;
+  classScheduleId: number | null;
+  studentId: number | null;
+  studentName: string | null;
+  location: ClassLocation;
+  enrolledCount: number | null;
+  capacity: number | null;
+  overrideId: number | null;
+  seriesId: string | null;
+  seriesCount: number;
+  originalDate: string | null;
+  originalStartTime: string | null;
+  movedFromLabel: string | null;
+  note: string | null;
+  outsideAvailability: boolean;
+}
+
+export interface CalendarGhostEventDto {
+  key: string;
+  kind: "moved_away" | "cancelled";
+  date: string;
+  startTime: string;
+  startMin: number;
+  endMin: number;
+  duration: number;
+  classId: number;
+  className: string;
+  classScheduleId: number;
+  overrideId: number;
+  seriesId: string | null;
+  seriesCount: number;
+  movedToLabel: string | null;
+  note: string | null;
+}
+
+export interface CalendarDayDto {
+  date: string;
+  dayOfWeek: number;
+  shortDay: string;
+  dateLabel: string;
+  isToday: boolean;
+  effectiveAvailability: TimeIntervalDto[];
+  availableSlots: TimeIntervalDto[];
+  events: CalendarEventDto[];
+  ghostEvents: CalendarGhostEventDto[];
+  availabilityOverrides: AvailabilityOverrideDto[];
+}
+
+export interface WeekCalendarDto {
+  weekStart: string;
+  weekEnd: string;
+  rangeLabel: string;
+  timezoneAbbr: string;
+  todayDate: string;
+  days: CalendarDayDto[];
 }

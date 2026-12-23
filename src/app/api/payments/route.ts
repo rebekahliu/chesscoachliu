@@ -7,15 +7,18 @@ import {
   extractPgErrorCode,
   readJsonBody,
 } from "@/lib/api-utils";
-import { getPaymentsList } from "@/lib/data";
+import { getPaymentsBookkeeping } from "@/lib/data";
 import { paymentInputSchema } from "@/lib/validation";
 
-export async function GET() {
+export async function GET(request: Request) {
   await connection();
   const unconfigured = ensureDatabaseConfigured();
   if (unconfigured) return unconfigured;
 
-  const result = await getPaymentsList();
+  const { searchParams } = new URL(request.url);
+  const month = searchParams.get("month");
+
+  const result = await getPaymentsBookkeeping(month);
   if (result.dbStatus.status !== "connected") {
     return NextResponse.json(
       { error: result.dbStatus.message ?? "Database unavailable." },
@@ -24,6 +27,7 @@ export async function GET() {
   }
   return NextResponse.json(
     {
+      bookkeeping: result.bookkeeping,
       payments: result.payments,
       students: result.students,
       summary: result.summary,
@@ -59,6 +63,7 @@ export async function POST(request: Request) {
         datetime: new Date(parsed.data.datetime),
         amount: parsed.data.amount.toFixed(2),
         source: parsed.data.source,
+        note: parsed.data.note ?? null,
       })
       .returning();
 
@@ -70,6 +75,7 @@ export async function POST(request: Request) {
           datetime: created.datetime.toISOString(),
           amount: Number(created.amount),
           source: created.source,
+          note: created.note ?? null,
         },
       },
       { status: 201 }

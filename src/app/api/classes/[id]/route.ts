@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { classes, classSchedules } from "@/db/schema";
@@ -68,10 +68,37 @@ export async function PATCH(
       }
 
       if (parsed.data.schedules !== undefined) {
-        await tx.delete(classSchedules).where(eq(classSchedules.classId, id));
-        if (parsed.data.schedules.length > 0) {
+        const existingSchedules = await tx
+          .select({
+            id: classSchedules.id,
+            dayOfWeek: classSchedules.dayOfWeek,
+            startTime: classSchedules.startTime,
+          })
+          .from(classSchedules)
+          .where(eq(classSchedules.classId, id));
+
+        const incomingKeys = new Set(
+          parsed.data.schedules.map((s) => `${s.dayOfWeek}|${s.startTime}`)
+        );
+        const existingKeys = new Set(
+          existingSchedules.map((s) => `${s.dayOfWeek}|${s.startTime}`)
+        );
+
+        const idsToDelete = existingSchedules
+          .filter((s) => !incomingKeys.has(`${s.dayOfWeek}|${s.startTime}`))
+          .map((s) => s.id);
+        const slotsToInsert = parsed.data.schedules.filter(
+          (s) => !existingKeys.has(`${s.dayOfWeek}|${s.startTime}`)
+        );
+
+        if (idsToDelete.length > 0) {
+          await tx
+            .delete(classSchedules)
+            .where(inArray(classSchedules.id, idsToDelete));
+        }
+        if (slotsToInsert.length > 0) {
           await tx.insert(classSchedules).values(
-            parsed.data.schedules.map((s) => ({
+            slotsToInsert.map((s) => ({
               classId: id,
               dayOfWeek: s.dayOfWeek,
               startTime: s.startTime,

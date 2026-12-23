@@ -1,26 +1,39 @@
 import { connection } from "next/server";
 import { Suspense } from "react";
 import PaymentsClient from "@/components/PaymentsClient";
-import { getPaymentsList } from "@/lib/data";
+import { getPaymentsBookkeeping } from "@/lib/data";
+import { parsePositiveIntId } from "@/lib/validation";
 
-async function PaymentsLoader() {
+async function PaymentsLoader({
+  searchParamsPromise,
+}: {
+  searchParamsPromise: Promise<{ month?: string; student?: string }>;
+}) {
   await connection();
-  const data = await getPaymentsList();
+  const sp = await searchParamsPromise;
+  const month = typeof sp.month === "string" ? sp.month : undefined;
+  const initialStudentId =
+    typeof sp.student === "string" ? parsePositiveIntId(sp.student) : null;
+  const data = await getPaymentsBookkeeping(month);
 
   return (
     <PaymentsClient
       dbStatus={data.dbStatus}
-      initialPayments={data.payments}
+      bookkeeping={data.bookkeeping}
       students={data.students}
-      summary={data.summary}
+      initialStudentId={initialStudentId}
     />
   );
 }
 
-export default function PaymentsPage() {
+export default function PaymentsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ month?: string; student?: string }>;
+}) {
   return (
     <Suspense fallback={<div className="fallback-card">Loading payments…</div>}>
-      <PaymentsLoader />
+      <PaymentsLoader searchParamsPromise={searchParams} />
     </Suspense>
   );
 }

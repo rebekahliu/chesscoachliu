@@ -1,10 +1,13 @@
 import { z } from "zod";
 import {
+  AVAILABILITY_OVERRIDE_KINDS,
   CLASS_LOCATIONS,
   PAYMENT_SOURCES,
   RATING_SOURCES,
   STUDENT_GENDERS,
 } from "./types";
+import { timeToMinutes } from "./format";
+import { isValidIsoDate } from "./pacific-time";
 
 const nullableTrimmedString = (maxLen: number, label: string) =>
   z
@@ -186,7 +189,7 @@ const uniqueScheduleSlots = z
       }
     }
     return deduped.sort((a, b) => {
-      const dayDiff = ((a.dayOfWeek + 6) % 7) - ((b.dayOfWeek + 6) % 7);
+      const dayDiff = a.dayOfWeek - b.dayOfWeek;
       if (dayDiff !== 0) return dayDiff;
       return a.startTime.localeCompare(b.startTime);
     });
@@ -236,6 +239,15 @@ export const classPatchSchema = classInputSchema
     { message: "Provide at least one field to update." }
   );
 
+const nullablePriceOverride = z
+  .number({ error: "Rate override must be a number." })
+  .finite("Rate override must be a valid number.")
+  .min(0, "Rate override cannot be negative.")
+  .max(10000, "Rate override seems too large.")
+  .transform((n) => Math.round(n * 100) / 100)
+  .nullable()
+  .optional();
+
 export const sessionInputSchema = z.object({
   classId: z
     .number({ error: "Class is required." })
@@ -243,6 +255,7 @@ export const sessionInputSchema = z.object({
     .positive("Class is required."),
   studentIds: uniquePositiveIntArray("Student ID").optional().default([]),
   datetime: isoDateTimeString("Date and time"),
+  pricePerStudent: nullablePriceOverride,
 });
 
 export const sessionPatchSchema = z
@@ -255,12 +268,14 @@ export const sessionPatchSchema = z
       .optional(),
     studentIds: uniquePositiveIntArray("Student ID").optional(),
     datetime: isoDateTimeString("Date and time").optional(),
+    pricePerStudent: nullablePriceOverride,
   })
   .refine(
     (data) =>
       data.classId !== undefined ||
       data.studentIds !== undefined ||
-      data.datetime !== undefined,
+      data.datetime !== undefined ||
+      data.pricePerStudent !== undefined,
     { message: "Provide at least one field to update." }
   );
 
@@ -279,6 +294,7 @@ export const paymentInputSchema = z.object({
   source: z.enum(PAYMENT_SOURCES, {
     error: "Source must be paypal, zelle, or cash.",
   }),
+  note: nullableTrimmedString(240, "Note"),
 });
 
 export const paymentPatchSchema = z
@@ -301,13 +317,15 @@ export const paymentPatchSchema = z
         error: "Source must be paypal, zelle, or cash.",
       })
       .optional(),
+    note: nullableTrimmedString(240, "Note"),
   })
   .refine(
     (data) =>
       data.studentId !== undefined ||
       data.datetime !== undefined ||
       data.amount !== undefined ||
-      data.source !== undefined,
+      data.source !== undefined ||
+      data.note !== undefined,
     { message: "Provide at least one field to update." }
   );
 
@@ -321,3 +339,183 @@ export function parsePositiveIntId(rawId: string): number | null {
   }
   return parsed;
 }
+
+const hhmmStartTimeSchema = z
+  .string({ error: "Start time is required." })
+  .trim()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Start time must use HH:MM (24-hour) format.");
+
+const hhmmEndTimeSchema = z
+  .string({ error: "End time is required." })
+  .trim()
+  .regex(
+    /^(?:([01]\d|2[0-3]):[0-5]\d|24:00)$/,
+    "End time must use HH:MM (24-hour) format (up to 24:00)."
+  );
+
+const requiredIsoDateSchema = (label: string) =>
+  z
+    .string({ error: `${label} is required.` })
+    .trim()
+    .refine((val) => isValidIsoDate(val), {
+      message: `${label} must be a valid YYYY-MM-DD date.`,
+    });
+
+const repeatWeeksSchema = z
+  .number({ error: "Weeks must be a number." })
+  .int("Weeks must be a whole number.")
+  .min(1, "Repeat at least 1 week.")
+  .max(12, "Repeat at most 12 weeks.")
+  .optional()
+  .default(1);
+
+const scheduleOverrideRescheduleSchema = z.object({
+  kind: z.literal("reschedule"),
+  classScheduleId: z
+    .number({ error: "Class schedule slot is required." })
+    .int()
+    .positive("Class schedule slot is required."),
+  originalDate: requiredIsoDateSchema("Original date"),
+  targetDate: requiredIsoDateSchema("New date"),
+  targetStartTime: hhmmStartTimeSchema,
+  duration: z
+    .number({ error: "Duration must be a number." })
+    .int("Duration must be a whole number.")
+    .min(15, "Duration must be at least 15 minutes.")
+    .max(480, "Duration must be 480 minutes or less.")
+    .nullable()
+    .optional(),
+  repeatWeeks: repeatWeeksSchema,
+  note: nullableTrimmedString(300, "Note"),
+});
+
+const scheduleOverrideCancelSchema = z.object({
+  kind: z.literal("cancel"),
+  classScheduleId: z
+    .number({ error: "Class schedule slot is required." })
+    .int()
+    .positive("Class schedule slot is required."),
+  originalDate: requiredIsoDateSchema("Original date"),
+  repeatWeeks: repeatWeeksSchema,
+  note: nullableTrimmedString(300, "Note"),
+});
+
+const scheduleOverrideIrregularSchema = z
+  .object({
+    kind: z.literal("irregular"),
+    classId: z
+      .number({ error: "Class must be a number." })
+      .int()
+      .positive()
+      .nullable()
+      .optional(),
+    studentId: z
+      .number({ error: "Student must be a number." })
+      .int()
+      .positive()
+      .nullable()
+      .optional(),
+    title: nullableTrimmedString(120, "Title"),
+    location: z
+      .enum(CLASS_LOCATIONS, {
+        error: "Location must be online or in person.",
+      })
+      .optional()
+      .default("online"),
+    targetDate: requiredIsoDateSchema("Date"),
+    targetStartTime: hhmmStartTimeSchema,
+    duration: z
+      .number({ error: "Duration must be a number." })
+      .int("Duration must be a whole number.")
+      .min(15, "Duration must be at least 15 minutes.")
+      .max(480, "Duration must be 480 minutes or less.")
+      .optional()
+      .default(60),
+    repeatWeeks: repeatWeeksSchema,
+    note: nullableTrimmedString(300, "Note"),
+  })
+  .refine(
+    (data) =>
+      Boolean(data.title) ||
+      (typeof data.classId === "number" && data.classId > 0) ||
+      (typeof data.studentId === "number" && data.studentId > 0),
+    {
+      message: "Provide a title, select a class, or select a student.",
+    }
+  );
+
+export const scheduleOverrideCreateSchema = z.discriminatedUnion("kind", [
+  scheduleOverrideRescheduleSchema,
+  scheduleOverrideCancelSchema,
+  scheduleOverrideIrregularSchema,
+]);
+
+export const scheduleOverridePatchSchema = z
+  .object({
+    classId: z.number().int().positive().nullable().optional(),
+    studentId: z.number().int().positive().nullable().optional(),
+    title: nullableTrimmedString(120, "Title"),
+    location: z
+      .enum(CLASS_LOCATIONS, {
+        error: "Location must be online or in person.",
+      })
+      .nullable()
+      .optional(),
+    targetDate: requiredIsoDateSchema("Date").optional(),
+    targetStartTime: hhmmStartTimeSchema.optional(),
+    duration: z
+      .number()
+      .int("Duration must be a whole number.")
+      .min(15, "Duration must be at least 15 minutes.")
+      .max(480, "Duration must be 480 minutes or less.")
+      .nullable()
+      .optional(),
+    note: nullableTrimmedString(300, "Note"),
+  })
+  .refine(
+    (data) =>
+      data.classId !== undefined ||
+      data.studentId !== undefined ||
+      data.title !== undefined ||
+      data.location !== undefined ||
+      data.targetDate !== undefined ||
+      data.targetStartTime !== undefined ||
+      data.duration !== undefined ||
+      data.note !== undefined,
+    { message: "Provide at least one field to update." }
+  );
+
+export const availabilityRuleInputSchema = z
+  .object({
+    dayOfWeek: z
+      .number({ error: "Weekday is required." })
+      .int()
+      .min(0, "Weekday must be between 0 (Sunday) and 6 (Saturday).")
+      .max(6, "Weekday must be between 0 (Sunday) and 6 (Saturday)."),
+    startTime: hhmmStartTimeSchema,
+    endTime: hhmmEndTimeSchema,
+  })
+  .refine((data) => timeToMinutes(data.endTime) > timeToMinutes(data.startTime), {
+    message: "End time must be after start time.",
+  });
+
+export const availabilityRulesPutSchema = z.object({
+  rules: z
+    .array(availabilityRuleInputSchema)
+    .max(56, "Too many availability rules."),
+});
+
+export const availabilityOverrideCreateSchema = z
+  .object({
+    date: requiredIsoDateSchema("Date"),
+    startTime: hhmmStartTimeSchema,
+    endTime: hhmmEndTimeSchema,
+    kind: z.enum(AVAILABILITY_OVERRIDE_KINDS, {
+      error: "Kind must be available or unavailable.",
+    }),
+    repeatWeeks: repeatWeeksSchema,
+    note: nullableTrimmedString(300, "Note"),
+  })
+  .refine((data) => timeToMinutes(data.endTime) > timeToMinutes(data.startTime), {
+    message: "End time must be after start time.",
+  });

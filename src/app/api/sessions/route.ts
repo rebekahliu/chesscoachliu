@@ -7,6 +7,7 @@ import {
   extractPgErrorCode,
   readJsonBody,
 } from "@/lib/api-utils";
+import { getEffectiveSessionRate } from "@/lib/billing";
 import {
   getSessionsList,
   verifyExistingClassIds,
@@ -74,12 +75,19 @@ export async function POST(request: Request) {
       );
     }
 
+    const pricePerStudentValue =
+      parsed.data.pricePerStudent !== undefined &&
+      parsed.data.pricePerStudent !== null
+        ? parsed.data.pricePerStudent.toFixed(2)
+        : null;
+
     const created = await db.transaction(async (tx) => {
       const [row] = await tx
         .insert(sessions)
         .values({
           classId: parsed.data.classId,
           datetime: new Date(parsed.data.datetime),
+          pricePerStudent: pricePerStudentValue,
         })
         .returning();
 
@@ -95,6 +103,11 @@ export async function POST(request: Request) {
       return row;
     });
 
+    const priceOverride =
+      created.pricePerStudent !== null && created.pricePerStudent !== undefined
+        ? Number(created.pricePerStudent)
+        : null;
+
     return NextResponse.json(
       {
         session: {
@@ -102,6 +115,11 @@ export async function POST(request: Request) {
           classId: created.classId,
           studentIds: validStudentIds,
           datetime: created.datetime.toISOString(),
+          pricePerStudentOverride: priceOverride,
+          effectiveRatePerStudent: getEffectiveSessionRate(
+            validStudentIds.length,
+            priceOverride
+          ),
         },
       },
       { status: 201 }

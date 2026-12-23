@@ -16,6 +16,11 @@ const NAV_ITEMS = [
     match: (p: string) => p.startsWith("/classes"),
   },
   {
+    href: "/calendar",
+    label: "Calendar",
+    match: (p: string) => p.startsWith("/calendar"),
+  },
+  {
     href: "/sessions",
     label: "Sessions",
     match: (p: string) => p.startsWith("/sessions"),

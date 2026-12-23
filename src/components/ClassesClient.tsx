@@ -309,7 +309,7 @@ export default function ClassesClient({ dbStatus, initialClasses }: Props) {
                   flexWrap: "wrap",
                 }}
               >
-                <span className="form-label">Typical Weekly Schedule</span>
+                <span className="form-label">Typical Weekly Schedule (Pacific Time)</span>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -360,7 +360,7 @@ export default function ClassesClient({ dbStatus, initialClasses }: Props) {
                         <input
                           id={`c-slot-time-${index}`}
                           type="time"
-                          step={900}
+                          step={60}
                           required
                           className="input tabular"
                           value={slot.startTime}

@@ -4,8 +4,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import DbBanner from "@/components/DbBanner";
+import { getEffectiveSessionRate, getTieredSessionRate } from "@/lib/billing";
 import {
   formatClassSchedulesSummary,
+  formatCurrency,
   formatDateTime,
   formatScheduleSlot,
   getUsualSessionDateTimeInput,
@@ -25,6 +27,8 @@ interface Props {
   initialSessions: SessionDto[];
   classes: ClassDto[];
   students: StudentOption[];
+  initialClassId?: string;
+  initialDateTime?: string;
 }
 
 export default function SessionsClient({
@@ -32,21 +36,35 @@ export default function SessionsClient({
   initialSessions,
   classes,
   students,
+  initialClassId,
+  initialDateTime,
 }: Props) {
   const router = useRouter();
   const dbReady = dbStatus.status === "connected";
 
+  const matchedInitialClass = initialClassId
+    ? classes.find((c) => String(c.id) === initialClassId)
+    : undefined;
+  const defaultClass = matchedInitialClass ?? classes[0];
+  const validInitialDateTime =
+    initialDateTime && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(initialDateTime)
+      ? initialDateTime
+      : null;
+
   const [editingId, setEditingId] = useState<number | null>(null);
   const [classId, setClassId] = useState<string>(
-    classes[0] ? String(classes[0].id) : ""
+    defaultClass ? String(defaultClass.id) : ""
   );
-  const [dateTime, setDateTime] = useState(() => toLocalDateTimeInputValue());
+  const [dateTime, setDateTime] = useState(
+    () => validInitialDateTime ?? toLocalDateTimeInputValue()
+  );
   const [selectedStudentIds, setSelectedStudentIds] = useState<number[]>(() => {
-    if (!classes[0]) return [];
+    if (!defaultClass) return [];
     return students
-      .filter((s) => s.classIds.includes(classes[0].id))
+      .filter((s) => s.classIds.includes(defaultClass.id))
       .map((s) => s.id);
   });
+  const [priceOverride, setPriceOverride] = useState("");
 
   const [filterClassId, setFilterClassId] = useState("all");
   const [filterStudentId, setFilterStudentId] = useState("all");
@@ -55,6 +73,20 @@ export default function SessionsClient({
   const [error, setError] = useState<string | null>(null);
 
   const selectedClass = classes.find((c) => String(c.id) === classId) ?? null;
+  const trimmedOverride = priceOverride.trim();
+  const parsedOverride =
+    trimmedOverride === "" ? null : Number(trimmedOverride);
+  const validOverride =
+    parsedOverride !== null &&
+    Number.isFinite(parsedOverride) &&
+    parsedOverride >= 0
+      ? parsedOverride
+      : null;
+  const autoRate = getTieredSessionRate(selectedStudentIds.length);
+  const previewRate = getEffectiveSessionRate(
+    selectedStudentIds.length,
+    validOverride
+  );
 
   const filteredSessions = useMemo(() => {
     return initialSessions.filter((s) => {
@@ -107,6 +139,11 @@ export default function SessionsClient({
     setClassId(session.classId !== null ? String(session.classId) : "");
     setDateTime(toLocalDateTimeInputValue(session.datetime));
     setSelectedStudentIds([...session.studentIds]);
+    setPriceOverride(
+      session.pricePerStudentOverride !== null
+        ? session.pricePerStudentOverride.toFixed(2)
+        : ""
+    );
   }
 
   function resetForm() {
@@ -122,6 +159,7 @@ export default function SessionsClient({
             .map((s) => s.id)
         : []
     );
+    setPriceOverride("");
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -132,12 +170,22 @@ export default function SessionsClient({
       return;
     }
 
+    if (
+      trimmedOverride !== "" &&
+      (!Number.isFinite(Number(trimmedOverride)) || Number(trimmedOverride) < 0)
+    ) {
+      setError("Rate override must be 0 or greater, or left blank for auto pricing.");
+      return;
+    }
+
     setSaving(true);
     try {
       const payload = {
         classId: Number(classId),
         studentIds: selectedStudentIds,
         datetime: localDateTimeInputToIso(dateTime),
+        pricePerStudent:
+          trimmedOverride === "" ? null : Number(trimmedOverride),
       };
       const url =
         editingId === null ? "/api/sessions" : `/api/sessions/${editingId}`;
@@ -235,7 +283,9 @@ export default function SessionsClient({
                   : "badge-neutral"
               }`}
             >
-              {selectedStudentIds.length} / {selectedClass.capacity} attendees
+              {selectedStudentIds.length} / {selectedClass.capacity} attendees ·{" "}
+              {formatCurrency(previewRate)}/student
+              {validOverride !== null ? " (custom)" : " (auto)"}
             </span>
           )}
         </div>
@@ -302,6 +352,28 @@ export default function SessionsClient({
                   ))}
                 </div>
               )}
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="sess-rate" className="form-label">
+                Rate Override ($/student)
+              </label>
+              <input
+                id="sess-rate"
+                type="number"
+                step="0.01"
+                min="0"
+                className="input tabular"
+                placeholder={
+                  autoRate > 0 ? `Auto (${formatCurrency(autoRate)})` : "Auto"
+                }
+                value={priceOverride}
+                onChange={(e) => setPriceOverride(e.target.value)}
+              />
+              <span className="form-hint">
+                Auto: 1→$80, 2→$45, 3→$40, 4–5→$35, 6+→$30. Leave blank for
+                automatic pricing (use 0 for free makeup).
+              </span>
             </div>
 
             <div className="form-field form-field-full">
@@ -461,6 +533,7 @@ export default function SessionsClient({
                   <th>Class</th>
                   <th>Location / Duration</th>
                   <th>Students Attended</th>
+                  <th className="text-right">Rate / Total</th>
                   <th className="text-right">Actions</th>
                 </tr>
               </thead>
@@ -509,6 +582,27 @@ export default function SessionsClient({
                         </div>
                       ) : (
                         <span className="sub-text">No attendees recorded</span>
+                      )}
+                    </td>
+                    <td className="text-right tabular">
+                      <strong>
+                        {formatCurrency(sess.effectiveRatePerStudent)}/ea
+                      </strong>
+                      {sess.pricePerStudentOverride !== null && (
+                        <span
+                          className="badge badge-brass badge-compact"
+                          style={{ marginLeft: 5 }}
+                        >
+                          custom
+                        </span>
+                      )}
+                      {sess.students.length > 0 && (
+                        <span className="sub-text">
+                          {formatCurrency(
+                            sess.effectiveRatePerStudent * sess.students.length
+                          )}{" "}
+                          total
+                        </span>
                       )}
                     </td>
                     <td>

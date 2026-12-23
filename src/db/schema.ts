@@ -1,6 +1,8 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   date,
+  index,
   integer,
   numeric,
   pgTable,
@@ -9,6 +11,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 export const students = pgTable("students", {
@@ -101,6 +104,7 @@ export const payments = pgTable("payments", {
   datetime: timestamp("datetime", { withTimezone: true }).notNull(),
   amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
   source: text("source").notNull(),
+  note: text("note"),
 });
 
 export const sessions = pgTable("sessions", {
@@ -109,6 +113,7 @@ export const sessions = pgTable("sessions", {
     onDelete: "set null",
   }),
   datetime: timestamp("datetime", { withTimezone: true }).notNull(),
+  pricePerStudent: numeric("price_per_student", { precision: 10, scale: 2 }),
 });
 
 export const sessionStudents = pgTable(
@@ -124,11 +129,90 @@ export const sessionStudents = pgTable(
   (table) => [primaryKey({ columns: [table.sessionId, table.studentId] })]
 );
 
+export const scheduleOverrides = pgTable(
+  "schedule_overrides",
+  {
+    id: serial("id").primaryKey(),
+    seriesId: text("series_id"),
+    kind: text("kind").notNull(),
+    classId: integer("class_id").references(() => classes.id, {
+      onDelete: "set null",
+    }),
+    classScheduleId: integer("class_schedule_id").references(
+      () => classSchedules.id,
+      { onDelete: "cascade" }
+    ),
+    studentId: integer("student_id").references(() => students.id, {
+      onDelete: "set null",
+    }),
+    title: text("title"),
+    location: text("location"),
+    originalDate: date("original_date"),
+    targetDate: date("target_date"),
+    targetStartTime: text("target_start_time"),
+    duration: integer("duration"),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("schedule_overrides_slot_date_unique")
+      .on(table.classScheduleId, table.originalDate)
+      .where(
+        sql`${table.classScheduleId} IS NOT NULL AND ${table.originalDate} IS NOT NULL`
+      ),
+    index("schedule_overrides_original_date_idx").on(table.originalDate),
+    index("schedule_overrides_target_date_idx").on(table.targetDate),
+    index("schedule_overrides_series_id_idx").on(table.seriesId),
+  ]
+);
+
+export const availabilityRules = pgTable(
+  "availability_rules",
+  {
+    id: serial("id").primaryKey(),
+    dayOfWeek: integer("day_of_week").notNull(),
+    startTime: text("start_time").notNull(),
+    endTime: text("end_time").notNull(),
+  },
+  (table) => [
+    unique("availability_rules_day_start_end_unique").on(
+      table.dayOfWeek,
+      table.startTime,
+      table.endTime
+    ),
+  ]
+);
+
+export const availabilityOverrides = pgTable(
+  "availability_overrides",
+  {
+    id: serial("id").primaryKey(),
+    seriesId: text("series_id"),
+    date: date("date").notNull(),
+    startTime: text("start_time").notNull(),
+    endTime: text("end_time").notNull(),
+    kind: text("kind").notNull(),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("availability_overrides_date_idx").on(table.date),
+    index("availability_overrides_series_id_idx").on(table.seriesId),
+  ]
+);
+
 export type StudentRow = typeof students.$inferSelect;
 export type NewStudentRow = typeof students.$inferInsert;
 export type ClassRow = typeof classes.$inferSelect;
 export type NewClassRow = typeof classes.$inferInsert;
 export type ClassScheduleRow = typeof classSchedules.$inferSelect;
+export type ScheduleOverrideRow = typeof scheduleOverrides.$inferSelect;
+export type AvailabilityRuleRow = typeof availabilityRules.$inferSelect;
+export type AvailabilityOverrideRow = typeof availabilityOverrides.$inferSelect;
 export type RatingRow = typeof ratings.$inferSelect;
 export type StandingRow = typeof standings.$inferSelect;
 export type PaymentRow = typeof payments.$inferSelect;

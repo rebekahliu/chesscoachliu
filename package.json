@@ -15,7 +15,8 @@
     "db:seed": "tsx src/db/seed.ts",
     "db:seed:reset": "tsx src/db/seed.ts --reset",
     "db:clear": "tsx src/db/seed.ts --clear",
-    "db:import-students": "tsx src/db/import-students.ts"
+    "db:import-students": "tsx src/db/import-students.ts",
+    "db:import-schedule": "tsx src/db/import-schedule.ts"
   },
   "dependencies": {
     "@vercel/functions": "^4.0.7",

@@ -54,7 +54,7 @@ function monthsAgoDate(monthsAgo: number, day: number, hour = 12, minute = 0): D
 
 async function truncateAll(db: NodePgDatabase<typeof schema>) {
   await db.execute(
-    sql`TRUNCATE TABLE class_schedules, session_students, sessions, payments, standings, ratings, student_classes, students, classes RESTART IDENTITY CASCADE`
+    sql`TRUNCATE TABLE schedule_overrides, availability_overrides, availability_rules, class_schedules, session_students, sessions, payments, standings, ratings, student_classes, students, classes RESTART IDENTITY CASCADE`
   );
 }
 
@@ -355,6 +355,7 @@ async function main() {
           datetime: previousMonthDate(5, 11, 0),
           amount: "240.00",
           source: "zelle",
+          note: "Monthly tuition",
         },
         {
           studentId: ethan.id,
@@ -367,6 +368,7 @@ async function main() {
           datetime: previousMonthDate(18, 9, 15),
           amount: "450.00",
           source: "zelle",
+          note: "Includes private lesson credit",
         },
         {
           studentId: chloe.id,

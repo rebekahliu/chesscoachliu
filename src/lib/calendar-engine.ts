@@ -1,0 +1,471 @@
+import { formatTime12h, minutesToHHMM, timeToMinutes } from "./format";
+import {
+  addDaysToIsoDate,
+  formatIsoDateWithWeekday,
+  formatWeekRangeLabel,
+  getPacificWeekStart,
+  getPacificZoneAbbr,
+  getWeekDates,
+} from "./pacific-time";
+import type {
+  AvailabilityOverrideDto,
+  AvailabilityRuleDto,
+  CalendarDayDto,
+  CalendarEventDto,
+  CalendarGhostEventDto,
+  ClassDto,
+  ClassLocation,
+  ClassScheduleDto,
+  ScheduleOverrideDto,
+  TimeIntervalDto,
+  WeekCalendarDto,
+} from "./types";
+
+export interface NumericInterval {
+  startMin: number;
+  endMin: number;
+}
+
+export function mergeIntervals(intervals: NumericInterval[]): NumericInterval[] {
+  const cleaned: NumericInterval[] = [];
+  for (const iv of intervals) {
+    const startMin = Math.max(0, Math.min(1440, iv.startMin));
+    const endMin = Math.max(0, Math.min(1440, iv.endMin));
+    if (endMin > startMin) {
+      cleaned.push({ startMin, endMin });
+    }
+  }
+  if (cleaned.length === 0) return [];
+
+  cleaned.sort((a, b) =>
+    a.startMin !== b.startMin ? a.startMin - b.startMin : a.endMin - b.endMin
+  );
+
+  const merged: NumericInterval[] = [{ ...cleaned[0] }];
+  for (let i = 1; i < cleaned.length; i++) {
+    const curr = cleaned[i];
+    const last = merged[merged.length - 1];
+    if (curr.startMin <= last.endMin) {
+      last.endMin = Math.max(last.endMin, curr.endMin);
+    } else {
+      merged.push({ ...curr });
+    }
+  }
+  return merged;
+}
+
+export function subtractIntervals(
+  base: NumericInterval[],
+  cuts: NumericInterval[]
+): NumericInterval[] {
+  const mergedBase = mergeIntervals(base);
+  const mergedCuts = mergeIntervals(cuts);
+  if (mergedBase.length === 0 || mergedCuts.length === 0) {
+    return mergedBase;
+  }
+
+  let current = mergedBase;
+  for (const cut of mergedCuts) {
+    const next: NumericInterval[] = [];
+    for (const seg of current) {
+      if (cut.endMin <= seg.startMin || cut.startMin >= seg.endMin) {
+        next.push(seg);
+        continue;
+      }
+      if (cut.startMin > seg.startMin) {
+        next.push({ startMin: seg.startMin, endMin: cut.startMin });
+      }
+      if (cut.endMin < seg.endMin) {
+        next.push({ startMin: cut.endMin, endMin: seg.endMin });
+      }
+    }
+    current = next;
+    if (current.length === 0) break;
+  }
+
+  return current;
+}
+
+function toTimeIntervalDto(iv: NumericInterval): TimeIntervalDto {
+  return {
+    startMin: iv.startMin,
+    endMin: iv.endMin,
+    startTime: minutesToHHMM(iv.startMin),
+    endTime: minutesToHHMM(iv.endMin),
+    durationMin: iv.endMin - iv.startMin,
+  };
+}
+
+export function computeEffectiveAvailability(
+  dayOfWeek: number,
+  date: string,
+  rules: AvailabilityRuleDto[],
+  overrides: AvailabilityOverrideDto[]
+): TimeIntervalDto[] {
+  const base: NumericInterval[] = rules
+    .filter((r) => r.dayOfWeek === dayOfWeek)
+    .map((r) => ({
+      startMin: timeToMinutes(r.startTime),
+      endMin: timeToMinutes(r.endTime),
+    }));
+
+  const extraAvailable: NumericInterval[] = overrides
+    .filter((o) => o.date === date && o.kind === "available")
+    .map((o) => ({
+      startMin: timeToMinutes(o.startTime),
+      endMin: timeToMinutes(o.endTime),
+    }));
+
+  const blocked: NumericInterval[] = overrides
+    .filter((o) => o.date === date && o.kind === "unavailable")
+    .map((o) => ({
+      startMin: timeToMinutes(o.startTime),
+      endMin: timeToMinutes(o.endTime),
+    }));
+
+  const withExtras = mergeIntervals([...base, ...extraAvailable]);
+  const effective = subtractIntervals(withExtras, blocked);
+  return effective.map(toTimeIntervalDto);
+}
+
+export function isIntervalCoveredBy(
+  startMin: number,
+  endMin: number,
+  availability: TimeIntervalDto[]
+): boolean {
+  if (endMin <= startMin) return true;
+  const remaining = subtractIntervals(
+    [{ startMin, endMin }],
+    availability.map((a) => ({ startMin: a.startMin, endMin: a.endMin }))
+  );
+  return remaining.length === 0;
+}
+
+function formatCompactMovedLabel(date: string, startTime: string): string {
+  return `${formatIsoDateWithWeekday(date)}, ${formatTime12h(startTime)}`;
+}
+
+export interface ResolveWeekCalendarInput {
+  weekStart: string;
+  todayDate: string;
+  classes: ClassDto[];
+  students: { id: number; name: string }[];
+  scheduleOverrides: ScheduleOverrideDto[];
+  availabilityRules: AvailabilityRuleDto[];
+  availabilityOverrides: AvailabilityOverrideDto[];
+  seriesCounts?: Map<string, number>;
+  availabilitySeriesCounts?: Map<string, number>;
+}
+
+const MIN_AVAILABLE_SLOT_MINUTES = 15;
+
+export function resolveWeekCalendar(
+  input: ResolveWeekCalendarInput
+): WeekCalendarDto {
+  const normalizedStart = getPacificWeekStart(input.weekStart);
+  const weekEnd = addDaysToIsoDate(normalizedStart, 6);
+  const weekDates = getWeekDates(normalizedStart);
+  const seriesCounts = input.seriesCounts ?? new Map<string, number>();
+  const availSeriesCounts =
+    input.availabilitySeriesCounts ?? new Map<string, number>();
+
+  const classById = new Map<number, ClassDto>();
+  const scheduleById = new Map<
+    number,
+    { cls: ClassDto; slot: ClassScheduleDto }
+  >();
+  for (const cls of input.classes) {
+    classById.set(cls.id, cls);
+    for (const slot of cls.schedules) {
+      scheduleById.set(slot.id, { cls, slot });
+    }
+  }
+
+  const studentNameById = new Map<number, string>();
+  for (const st of input.students) {
+    studentNameById.set(st.id, st.name);
+  }
+
+  const overrideBySlotDate = new Map<string, ScheduleOverrideDto>();
+  for (const ov of input.scheduleOverrides) {
+    if (
+      (ov.kind === "reschedule" || ov.kind === "cancel") &&
+      ov.classScheduleId !== null &&
+      ov.originalDate !== null
+    ) {
+      overrideBySlotDate.set(`${ov.classScheduleId}|${ov.originalDate}`, ov);
+    }
+  }
+
+  const days: CalendarDayDto[] = weekDates.map((wd) => {
+    const dayAvailOverrides = input.availabilityOverrides
+      .filter((o) => o.date === wd.date)
+      .sort((a, b) => a.startTime.localeCompare(b.startTime))
+      .map((o) => ({
+        ...o,
+        seriesCount: o.seriesId ? (availSeriesCounts.get(o.seriesId) ?? 1) : 1,
+      }));
+
+    const effectiveAvailability = computeEffectiveAvailability(
+      wd.dayOfWeek,
+      wd.date,
+      input.availabilityRules,
+      dayAvailOverrides
+    );
+
+    const events: CalendarEventDto[] = [];
+    const ghostEvents: CalendarGhostEventDto[] = [];
+
+    // 1. Permanent recurring class slots for this weekday
+    for (const cls of input.classes) {
+      for (const slot of cls.schedules) {
+        if (slot.dayOfWeek !== wd.dayOfWeek) continue;
+        const startMin = timeToMinutes(slot.startTime);
+        const duration = Math.max(15, cls.duration);
+        const endMin = Math.min(1440, startMin + duration);
+        const override = overrideBySlotDate.get(`${slot.id}|${wd.date}`);
+
+        if (!override) {
+          events.push({
+            key: `perm-${slot.id}-${wd.date}`,
+            source: "permanent",
+            date: wd.date,
+            dayOfWeek: wd.dayOfWeek,
+            startTime: slot.startTime,
+            startMin,
+            endMin,
+            duration,
+            title: cls.name,
+            classId: cls.id,
+            className: cls.name,
+            classType: cls.type,
+            classScheduleId: slot.id,
+            studentId: null,
+            studentName: null,
+            location: cls.location,
+            enrolledCount: cls.enrolledCount,
+            capacity: cls.capacity,
+            overrideId: null,
+            seriesId: null,
+            seriesCount: 1,
+            originalDate: wd.date,
+            originalStartTime: slot.startTime,
+            movedFromLabel: null,
+            note: null,
+            outsideAvailability: !isIntervalCoveredBy(
+              startMin,
+              endMin,
+              effectiveAvailability
+            ),
+          });
+          continue;
+        }
+
+        const sCount = override.seriesId
+          ? (seriesCounts.get(override.seriesId) ?? 1)
+          : 1;
+
+        if (override.kind === "cancel") {
+          ghostEvents.push({
+            key: `ghost-cancel-${override.id}`,
+            kind: "cancelled",
+            date: wd.date,
+            startTime: slot.startTime,
+            startMin,
+            endMin,
+            duration,
+            classId: cls.id,
+            className: cls.name,
+            classScheduleId: slot.id,
+            overrideId: override.id,
+            seriesId: override.seriesId,
+            seriesCount: sCount,
+            movedToLabel: null,
+            note: override.note,
+          });
+        } else if (
+          override.kind === "reschedule" &&
+          override.targetDate &&
+          override.targetStartTime
+        ) {
+          ghostEvents.push({
+            key: `ghost-moved-${override.id}`,
+            kind: "moved_away",
+            date: wd.date,
+            startTime: slot.startTime,
+            startMin,
+            endMin,
+            duration,
+            classId: cls.id,
+            className: cls.name,
+            classScheduleId: slot.id,
+            overrideId: override.id,
+            seriesId: override.seriesId,
+            seriesCount: sCount,
+            movedToLabel: formatCompactMovedLabel(
+              override.targetDate,
+              override.targetStartTime
+            ),
+            note: override.note,
+          });
+        }
+      }
+    }
+
+    // 2. Rescheduled & irregular overrides landing on this date
+    for (const ov of input.scheduleOverrides) {
+      if (ov.targetDate !== wd.date || !ov.targetStartTime) continue;
+
+      const sCount = ov.seriesId ? (seriesCounts.get(ov.seriesId) ?? 1) : 1;
+
+      if (ov.kind === "reschedule") {
+        const linkedSlot =
+          ov.classScheduleId !== null
+            ? scheduleById.get(ov.classScheduleId)
+            : undefined;
+        const cls =
+          linkedSlot?.cls ??
+          (ov.classId !== null ? classById.get(ov.classId) : undefined);
+        const startMin = timeToMinutes(ov.targetStartTime);
+        const duration = Math.max(15, ov.duration ?? cls?.duration ?? 60);
+        const endMin = Math.min(1440, startMin + duration);
+        const location: ClassLocation = ov.location ?? cls?.location ?? "online";
+        const title = ov.title ?? cls?.name ?? "Rescheduled Class";
+        const movedFromLabel =
+          ov.originalDate && linkedSlot?.slot
+            ? formatCompactMovedLabel(ov.originalDate, linkedSlot.slot.startTime)
+            : ov.originalDate
+              ? formatIsoDateWithWeekday(ov.originalDate)
+              : null;
+
+        events.push({
+          key: `resched-${ov.id}`,
+          source: "rescheduled",
+          date: wd.date,
+          dayOfWeek: wd.dayOfWeek,
+          startTime: ov.targetStartTime,
+          startMin,
+          endMin,
+          duration,
+          title,
+          classId: cls?.id ?? ov.classId,
+          className: cls?.name ?? null,
+          classType: cls?.type ?? null,
+          classScheduleId: ov.classScheduleId,
+          studentId: ov.studentId,
+          studentName:
+            ov.studentId !== null
+              ? (studentNameById.get(ov.studentId) ?? null)
+              : null,
+          location,
+          enrolledCount: cls?.enrolledCount ?? null,
+          capacity: cls?.capacity ?? null,
+          overrideId: ov.id,
+          seriesId: ov.seriesId,
+          seriesCount: sCount,
+          originalDate: ov.originalDate,
+          originalStartTime: linkedSlot?.slot.startTime ?? null,
+          movedFromLabel,
+          note: ov.note,
+          outsideAvailability: !isIntervalCoveredBy(
+            startMin,
+            endMin,
+            effectiveAvailability
+          ),
+        });
+      } else if (ov.kind === "irregular") {
+        const cls = ov.classId !== null ? classById.get(ov.classId) : undefined;
+        const studentName =
+          ov.studentId !== null
+            ? (studentNameById.get(ov.studentId) ?? null)
+            : null;
+        const startMin = timeToMinutes(ov.targetStartTime);
+        const duration = Math.max(15, ov.duration ?? cls?.duration ?? 60);
+        const endMin = Math.min(1440, startMin + duration);
+        const location: ClassLocation = ov.location ?? cls?.location ?? "online";
+        const defaultTitle =
+          cls && studentName
+            ? `${cls.name} · ${studentName}`
+            : cls?.name ?? studentName ?? "Irregular Class";
+        const title = ov.title?.trim() ? ov.title.trim() : defaultTitle;
+
+        events.push({
+          key: `irreg-${ov.id}`,
+          source: "irregular",
+          date: wd.date,
+          dayOfWeek: wd.dayOfWeek,
+          startTime: ov.targetStartTime,
+          startMin,
+          endMin,
+          duration,
+          title,
+          classId: cls?.id ?? ov.classId,
+          className: cls?.name ?? null,
+          classType: cls?.type ?? "irregular",
+          classScheduleId: null,
+          studentId: ov.studentId,
+          studentName,
+          location,
+          enrolledCount: cls?.enrolledCount ?? null,
+          capacity: cls?.capacity ?? null,
+          overrideId: ov.id,
+          seriesId: ov.seriesId,
+          seriesCount: sCount,
+          originalDate: null,
+          originalStartTime: null,
+          movedFromLabel: null,
+          note: ov.note,
+          outsideAvailability: !isIntervalCoveredBy(
+            startMin,
+            endMin,
+            effectiveAvailability
+          ),
+        });
+      }
+    }
+
+    events.sort((a, b) =>
+      a.startMin !== b.startMin
+        ? a.startMin - b.startMin
+        : a.title.localeCompare(b.title)
+    );
+    ghostEvents.sort((a, b) => a.startMin - b.startMin);
+
+    const occupied: NumericInterval[] = events.map((ev) => ({
+      startMin: ev.startMin,
+      endMin: ev.endMin,
+    }));
+
+    const availableSlots = subtractIntervals(
+      effectiveAvailability.map((a) => ({
+        startMin: a.startMin,
+        endMin: a.endMin,
+      })),
+      occupied
+    )
+      .filter((iv) => iv.endMin - iv.startMin >= MIN_AVAILABLE_SLOT_MINUTES)
+      .map(toTimeIntervalDto);
+
+    return {
+      date: wd.date,
+      dayOfWeek: wd.dayOfWeek,
+      shortDay: wd.shortDay,
+      dateLabel: wd.dateLabel,
+      isToday: wd.date === input.todayDate,
+      effectiveAvailability,
+      availableSlots,
+      events,
+      ghostEvents,
+      availabilityOverrides: dayAvailOverrides,
+    };
+  });
+
+  return {
+    weekStart: normalizedStart,
+    weekEnd,
+    rangeLabel: formatWeekRangeLabel(normalizedStart, weekEnd),
+    timezoneAbbr: getPacificZoneAbbr(normalizedStart),
+    todayDate: input.todayDate,
+    days,
+  };
+}

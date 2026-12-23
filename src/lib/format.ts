@@ -89,7 +89,7 @@ export function localDateTimeInputToIso(value: string): string {
 const WEEKDAY_SHORT_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
 export function weekdayOrder(dayOfWeek: number): number {
-  return (dayOfWeek + 6) % 7;
+  return dayOfWeek;
 }
 
 export function weekdayShort(dayOfWeek: number): string {
@@ -102,6 +102,21 @@ export function timeToMinutes(hhmm: string): number {
   const m = Number(mStr);
   if (Number.isNaN(h) || Number.isNaN(m)) return 0;
   return h * 60 + m;
+}
+
+export function minutesToHHMM(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(1440, Math.round(totalMinutes)));
+  if (clamped === 1440) return "24:00";
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+export function formatDurationShort(minutes: number): string {
+  if (minutes < 60) return `${minutes}m`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
 function minutesTo12hParts(totalMinutes: number): {

@@ -1,10 +1,13 @@
-import { asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
 import { classifyDatabaseError, getDb, isDatabaseConfigured } from "@/db";
 import {
+  availabilityOverrides,
+  availabilityRules,
   classes,
   classSchedules,
   payments,
   ratings,
+  scheduleOverrides,
   sessions,
   sessionStudents,
   standings,
@@ -12,8 +15,26 @@ import {
   students,
   type RatingRow,
 } from "@/db/schema";
+import {
+  computeMonthlyBookkeeping,
+  fromCents,
+  getCurrentYearMonthKey,
+  getEffectiveSessionRate,
+  isValidYearMonthKey,
+  toCents,
+} from "./billing";
+import { resolveWeekCalendar } from "./calendar-engine";
 import { weekdayOrder } from "./format";
+import {
+  addDaysToIsoDate,
+  getPacificWeekStart,
+  getTodayPacificDate,
+  isValidIsoDate,
+} from "./pacific-time";
 import type {
+  AvailabilityOverrideDto,
+  AvailabilityOverrideKind,
+  AvailabilityRuleDto,
   ClassDto,
   ClassLocation,
   ClassScheduleDto,
@@ -21,14 +42,18 @@ import type {
   DatabaseStatus,
   HealthPayload,
   PaymentDto,
+  PaymentsBookkeepingPayloadDto,
   PaymentSource,
   PaymentSummaryDto,
   RatingDto,
   RatingSnapshotDto,
   RatingSource,
   RefItem,
+  ScheduleOverrideDto,
+  ScheduleOverrideKind,
   SessionDto,
   StandingDto,
+  WeekCalendarDto,
   StudentDetailDto,
   StudentGender,
   StudentSummaryDto,
@@ -152,6 +177,9 @@ export async function checkDatabaseHealth(): Promise<HealthPayload> {
       students_ready: boolean;
       classes_ready: boolean;
       class_schedules_ready: boolean;
+      schedule_overrides_ready: boolean;
+      availability_rules_ready: boolean;
+      availability_overrides_ready: boolean;
       ratings_ready: boolean;
       standings_ready: boolean;
       payments_ready: boolean;
@@ -164,6 +192,9 @@ export async function checkDatabaseHealth(): Promise<HealthPayload> {
         to_regclass('public.students') IS NOT NULL AS students_ready,
         to_regclass('public.classes') IS NOT NULL AS classes_ready,
         to_regclass('public.class_schedules') IS NOT NULL AS class_schedules_ready,
+        to_regclass('public.schedule_overrides') IS NOT NULL AS schedule_overrides_ready,
+        to_regclass('public.availability_rules') IS NOT NULL AS availability_rules_ready,
+        to_regclass('public.availability_overrides') IS NOT NULL AS availability_overrides_ready,
         to_regclass('public.ratings') IS NOT NULL AS ratings_ready,
         to_regclass('public.standings') IS NOT NULL AS standings_ready,
         to_regclass('public.payments') IS NOT NULL AS payments_ready,
@@ -179,6 +210,9 @@ export async function checkDatabaseHealth(): Promise<HealthPayload> {
       row?.students_ready &&
         row?.classes_ready &&
         row?.class_schedules_ready &&
+        row?.schedule_overrides_ready &&
+        row?.availability_rules_ready &&
+        row?.availability_overrides_ready &&
         row?.ratings_ready &&
         row?.standings_ready &&
         row?.payments_ready &&
@@ -640,6 +674,7 @@ export async function getStudentDetail(id: number): Promise<{
       }
     }
 
+    let totalChargedCents = 0;
     const sessionDtos: SessionDto[] = allSessionRows
       .filter((s) => attendedSessionIds.has(s.id))
       .map((s) => {
@@ -653,6 +688,16 @@ export async function getStudentDetail(id: number): Promise<{
           .filter((x): x is RefItem => x !== null)
           .sort((a, b) => a.name.localeCompare(b.name));
 
+        const priceOverride =
+          s.pricePerStudent !== null && s.pricePerStudent !== undefined
+            ? Number(s.pricePerStudent)
+            : null;
+        const effectiveRate = getEffectiveSessionRate(
+          attendees.length,
+          priceOverride
+        );
+        totalChargedCents += toCents(effectiveRate);
+
         return {
           id: s.id,
           classId: s.classId,
@@ -663,6 +708,8 @@ export async function getStudentDetail(id: number): Promise<{
           studentIds: attendees.map((a) => a.id),
           students: attendees,
           datetime: s.datetime.toISOString(),
+          pricePerStudentOverride: priceOverride,
+          effectiveRatePerStudent: effectiveRate,
         };
       });
 
@@ -676,11 +723,11 @@ export async function getStudentDetail(id: number): Promise<{
       ranking: st.ranking,
     }));
 
-    let totalPaid = 0;
+    let totalPaidCents = 0;
     const paymentDtos: PaymentDto[] = studentPayments.map((p) => {
       const amount = Number(p.amount);
       if (Number.isFinite(amount)) {
-        totalPaid += amount;
+        totalPaidCents += toCents(amount);
       }
       return {
         id: p.id,
@@ -689,6 +736,7 @@ export async function getStudentDetail(id: number): Promise<{
         datetime: p.datetime.toISOString(),
         amount,
         source: p.source as PaymentSource,
+        note: p.note ?? null,
       };
     });
 
@@ -711,7 +759,9 @@ export async function getStudentDetail(id: number): Promise<{
         standings: standingDtos,
         sessions: sessionDtos,
         payments: paymentDtos,
-        totalPaid: Math.round(totalPaid * 100) / 100,
+        totalPaid: fromCents(totalPaidCents),
+        totalCharged: fromCents(totalChargedCents),
+        currentBalance: fromCents(totalPaidCents - totalChargedCents),
         createdAt: student.createdAt.toISOString(),
       },
     };
@@ -871,6 +921,15 @@ export async function getSessionsList(): Promise<{
         .filter((x): x is RefItem => x !== null)
         .sort((a, b) => a.name.localeCompare(b.name));
 
+      const priceOverride =
+        s.pricePerStudent !== null && s.pricePerStudent !== undefined
+          ? Number(s.pricePerStudent)
+          : null;
+      const effectiveRate = getEffectiveSessionRate(
+        attendees.length,
+        priceOverride
+      );
+
       return {
         id: s.id,
         classId: s.classId,
@@ -881,6 +940,8 @@ export async function getSessionsList(): Promise<{
         studentIds: attendees.map((a) => a.id),
         students: attendees,
         datetime: s.datetime.toISOString(),
+        pricePerStudentOverride: priceOverride,
+        effectiveRatePerStudent: effectiveRate,
       };
     });
 
@@ -947,6 +1008,7 @@ export async function getPaymentsList(): Promise<{
       datetime: p.datetime.toISOString(),
       amount: Number(p.amount),
       source: p.source as PaymentSource,
+      note: p.note ?? null,
     }));
 
     return {
@@ -958,6 +1020,144 @@ export async function getPaymentsList(): Promise<{
   } catch (err) {
     return {
       dbStatus: toDbStatusFromError(err),
+      payments: [],
+      students: [],
+      summary: emptySummary,
+    };
+  }
+}
+
+export async function getPaymentsBookkeeping(
+  requestedMonth?: string | null
+): Promise<{
+  dbStatus: DatabaseStatus;
+  bookkeeping: PaymentsBookkeepingPayloadDto;
+  payments: PaymentDto[];
+  students: RefItem[];
+  summary: PaymentSummaryDto;
+}> {
+  const currentMonth = getCurrentYearMonthKey();
+  const selectedMonth = isValidYearMonthKey(requestedMonth)
+    ? requestedMonth
+    : currentMonth;
+
+  const emptySummary: PaymentSummaryDto = {
+    totalPaid: 0,
+    paidThisMonth: 0,
+    bySource: { paypal: 0, zelle: 0, cash: 0 },
+  };
+  const emptyBookkeeping: PaymentsBookkeepingPayloadDto = {
+    selectedMonth,
+    currentMonth,
+    studentRows: [],
+    kpis: {
+      earned: 0,
+      collected: 0,
+      totalOwed: 0,
+      totalOverpaid: 0,
+      owesCount: 0,
+      overpaidCount: 0,
+      settledActiveCount: 0,
+      activeStudentCount: 0,
+      sessionCount: 0,
+      attendanceCount: 0,
+      bySource: { paypal: 0, zelle: 0, cash: 0 },
+    },
+    monthPayments: [],
+    monthlyEarnings: [],
+    yearlyEarnings: [],
+  };
+
+  if (!isDatabaseConfigured()) {
+    return {
+      dbStatus: unconfiguredStatus(),
+      bookkeeping: emptyBookkeeping,
+      payments: [],
+      students: [],
+      summary: emptySummary,
+    };
+  }
+
+  try {
+    const db = getDb();
+    const [studentRows, classRows, sessionRows, attendanceRows, paymentRows] =
+      await Promise.all([
+        db
+          .select({ id: students.id, name: students.name })
+          .from(students)
+          .orderBy(students.name, students.id),
+        db
+          .select({
+            id: classes.id,
+            name: classes.name,
+            location: classes.location,
+            duration: classes.duration,
+          })
+          .from(classes),
+        db.select().from(sessions),
+        db.select().from(sessionStudents),
+        db
+          .select()
+          .from(payments)
+          .orderBy(desc(payments.datetime), desc(payments.id)),
+      ]);
+
+    const nameById = new Map<number, string>();
+    for (const st of studentRows) {
+      nameById.set(st.id, st.name);
+    }
+
+    const allPaymentDtos: PaymentDto[] = paymentRows.map((p) => ({
+      id: p.id,
+      studentId: p.studentId,
+      studentName: nameById.get(p.studentId) ?? `Student #${p.studentId}`,
+      datetime: p.datetime.toISOString(),
+      amount: Number(p.amount),
+      source: p.source as PaymentSource,
+      note: p.note ?? null,
+    }));
+
+    const bookkeeping = computeMonthlyBookkeeping({
+      selectedMonth,
+      currentMonth,
+      students: studentRows,
+      classes: classRows.map((c) => ({
+        id: c.id,
+        name: c.name,
+        location: c.location as ClassLocation,
+        duration: c.duration,
+      })),
+      sessions: sessionRows.map((s) => ({
+        id: s.id,
+        classId: s.classId,
+        datetime: s.datetime,
+        pricePerStudent:
+          s.pricePerStudent !== null && s.pricePerStudent !== undefined
+            ? Number(s.pricePerStudent)
+            : null,
+      })),
+      sessionAttendances: attendanceRows,
+      payments: paymentRows.map((p) => ({
+        id: p.id,
+        studentId: p.studentId,
+        datetime: p.datetime,
+        amount: Number(p.amount),
+        source: p.source as PaymentSource,
+        note: p.note ?? null,
+      })),
+    });
+
+    return {
+      dbStatus: { status: "connected", schemaReady: true },
+      bookkeeping,
+      payments: allPaymentDtos,
+      students: studentRows,
+      summary: buildPaymentSummary(allPaymentDtos),
+    };
+  } catch (err) {
+    return {
+      dbStatus: toDbStatusFromError(err),
+      bookkeeping: emptyBookkeeping,
       payments: [],
       students: [],
       summary: emptySummary,
@@ -1017,4 +1217,242 @@ export async function verifyExistingStudentIds(studentIds: number[]): Promise<nu
     .from(students)
     .where(inArray(students.id, studentIds));
   return rows.map((r) => r.id);
+}
+
+export async function getAvailabilityRulesList(): Promise<AvailabilityRuleDto[]> {
+  const db = getDb();
+  const rows = await db
+    .select({
+      id: availabilityRules.id,
+      dayOfWeek: availabilityRules.dayOfWeek,
+      startTime: availabilityRules.startTime,
+      endTime: availabilityRules.endTime,
+    })
+    .from(availabilityRules)
+    .orderBy(asc(availabilityRules.dayOfWeek), asc(availabilityRules.startTime));
+  return rows;
+}
+
+export async function getWeekCalendarData(weekParam?: string): Promise<{
+  dbStatus: DatabaseStatus;
+  calendar: WeekCalendarDto;
+  classes: ClassDto[];
+  students: RefItem[];
+  availabilityRules: AvailabilityRuleDto[];
+}> {
+  const todayDate = getTodayPacificDate();
+  const anchorDate = isValidIsoDate(weekParam) ? weekParam : todayDate;
+  const weekStart = getPacificWeekStart(anchorDate);
+  const weekEnd = addDaysToIsoDate(weekStart, 6);
+
+  const emptyCalendar = resolveWeekCalendar({
+    weekStart,
+    todayDate,
+    classes: [],
+    students: [],
+    scheduleOverrides: [],
+    availabilityRules: [],
+    availabilityOverrides: [],
+  });
+
+  if (!isDatabaseConfigured()) {
+    return {
+      dbStatus: unconfiguredStatus(),
+      calendar: emptyCalendar,
+      classes: [],
+      students: [],
+      availabilityRules: [],
+    };
+  }
+
+  try {
+    const db = getDb();
+    const [
+      classRows,
+      scheduleRows,
+      enrollmentRows,
+      sessionRows,
+      studentRows,
+      ruleRows,
+      availOverrideRows,
+      schedOverrideRows,
+    ] = await Promise.all([
+      db.select().from(classes).orderBy(classes.name, classes.id),
+      db.select().from(classSchedules),
+      db.select().from(studentClasses),
+      db.select({ id: sessions.id, classId: sessions.classId }).from(sessions),
+      db
+        .select({ id: students.id, name: students.name })
+        .from(students)
+        .orderBy(students.name, students.id),
+      db
+        .select({
+          id: availabilityRules.id,
+          dayOfWeek: availabilityRules.dayOfWeek,
+          startTime: availabilityRules.startTime,
+          endTime: availabilityRules.endTime,
+        })
+        .from(availabilityRules)
+        .orderBy(asc(availabilityRules.dayOfWeek), asc(availabilityRules.startTime)),
+      db
+        .select()
+        .from(availabilityOverrides)
+        .where(
+          and(
+            gte(availabilityOverrides.date, weekStart),
+            lte(availabilityOverrides.date, weekEnd)
+          )
+        )
+        .orderBy(asc(availabilityOverrides.date), asc(availabilityOverrides.startTime)),
+      db
+        .select()
+        .from(scheduleOverrides)
+        .where(
+          or(
+            and(
+              gte(scheduleOverrides.originalDate, weekStart),
+              lte(scheduleOverrides.originalDate, weekEnd)
+            ),
+            and(
+              gte(scheduleOverrides.targetDate, weekStart),
+              lte(scheduleOverrides.targetDate, weekEnd)
+            )
+          )
+        )
+        .orderBy(asc(scheduleOverrides.id)),
+    ]);
+
+    const schedSeriesIds = Array.from(
+      new Set(
+        schedOverrideRows
+          .map((o) => o.seriesId)
+          .filter((sid): sid is string => Boolean(sid))
+      )
+    );
+    const availSeriesIds = Array.from(
+      new Set(
+        availOverrideRows
+          .map((o) => o.seriesId)
+          .filter((sid): sid is string => Boolean(sid))
+      )
+    );
+
+    const seriesCounts = new Map<string, number>();
+    const availabilitySeriesCounts = new Map<string, number>();
+
+    await Promise.all([
+      schedSeriesIds.length > 0
+        ? db
+            .select({
+              seriesId: scheduleOverrides.seriesId,
+              cnt: sql<number>`count(*)::int`,
+            })
+            .from(scheduleOverrides)
+            .where(inArray(scheduleOverrides.seriesId, schedSeriesIds))
+            .groupBy(scheduleOverrides.seriesId)
+            .then((rows) => {
+              for (const r of rows) {
+                if (r.seriesId) seriesCounts.set(r.seriesId, r.cnt);
+              }
+            })
+        : Promise.resolve(),
+      availSeriesIds.length > 0
+        ? db
+            .select({
+              seriesId: availabilityOverrides.seriesId,
+              cnt: sql<number>`count(*)::int`,
+            })
+            .from(availabilityOverrides)
+            .where(inArray(availabilityOverrides.seriesId, availSeriesIds))
+            .groupBy(availabilityOverrides.seriesId)
+            .then((rows) => {
+              for (const r of rows) {
+                if (r.seriesId) availabilitySeriesCounts.set(r.seriesId, r.cnt);
+              }
+            })
+        : Promise.resolve(),
+    ]);
+
+    const schedulesByClass = groupSchedulesByClass(scheduleRows);
+    const enrollCount = new Map<number, number>();
+    for (const e of enrollmentRows) {
+      enrollCount.set(e.classId, (enrollCount.get(e.classId) ?? 0) + 1);
+    }
+    const sessCount = new Map<number, number>();
+    for (const s of sessionRows) {
+      if (s.classId !== null) {
+        sessCount.set(s.classId, (sessCount.get(s.classId) ?? 0) + 1);
+      }
+    }
+
+    const classDtos: ClassDto[] = classRows.map((c) => ({
+      id: c.id,
+      name: c.name,
+      type: c.type,
+      location: c.location as ClassLocation,
+      capacity: c.capacity,
+      duration: c.duration,
+      schedules: schedulesByClass.get(c.id) ?? [],
+      enrolledCount: enrollCount.get(c.id) ?? 0,
+      sessionCount: sessCount.get(c.id) ?? 0,
+      createdAt: c.createdAt.toISOString(),
+    }));
+
+    const scheduleOverrideDtos: ScheduleOverrideDto[] = schedOverrideRows.map(
+      (o) => ({
+        id: o.id,
+        seriesId: o.seriesId,
+        kind: o.kind as ScheduleOverrideKind,
+        classId: o.classId,
+        classScheduleId: o.classScheduleId,
+        studentId: o.studentId,
+        title: o.title,
+        location: (o.location as ClassLocation | null) ?? null,
+        originalDate: o.originalDate,
+        targetDate: o.targetDate,
+        targetStartTime: o.targetStartTime,
+        duration: o.duration,
+        note: o.note,
+      })
+    );
+
+    const availabilityOverrideDtos: AvailabilityOverrideDto[] =
+      availOverrideRows.map((o) => ({
+        id: o.id,
+        seriesId: o.seriesId,
+        date: o.date,
+        startTime: o.startTime,
+        endTime: o.endTime,
+        kind: o.kind as AvailabilityOverrideKind,
+        note: o.note,
+      }));
+
+    const calendar = resolveWeekCalendar({
+      weekStart,
+      todayDate,
+      classes: classDtos,
+      students: studentRows,
+      scheduleOverrides: scheduleOverrideDtos,
+      availabilityRules: ruleRows,
+      availabilityOverrides: availabilityOverrideDtos,
+      seriesCounts,
+      availabilitySeriesCounts,
+    });
+
+    return {
+      dbStatus: { status: "connected", schemaReady: true },
+      calendar,
+      classes: classDtos,
+      students: studentRows,
+      availabilityRules: ruleRows,
+    };
+  } catch (err) {
+    return {
+      dbStatus: toDbStatusFromError(err),
+      calendar: emptyCalendar,
+      classes: [],
+      students: [],
+      availabilityRules: [],
+    };
+  }
 }

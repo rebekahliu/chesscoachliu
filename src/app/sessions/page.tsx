@@ -3,9 +3,17 @@ import { Suspense } from "react";
 import SessionsClient from "@/components/SessionsClient";
 import { getSessionsList } from "@/lib/data";
 
-async function SessionsLoader() {
+interface SessionsPageProps {
+  searchParams: Promise<{ classId?: string; datetime?: string }>;
+}
+
+async function SessionsLoader({
+  searchParams,
+}: {
+  searchParams: Promise<{ classId?: string; datetime?: string }>;
+}) {
   await connection();
-  const data = await getSessionsList();
+  const [data, params] = await Promise.all([getSessionsList(), searchParams]);
 
   return (
     <SessionsClient
@@ -13,14 +21,16 @@ async function SessionsLoader() {
       initialSessions={data.sessions}
       classes={data.classes}
       students={data.students}
+      initialClassId={params.classId}
+      initialDateTime={params.datetime}
     />
   );
 }
 
-export default function SessionsPage() {
+export default function SessionsPage({ searchParams }: SessionsPageProps) {
   return (
     <Suspense fallback={<div className="fallback-card">Loading sessions…</div>}>
-      <SessionsLoader />
+      <SessionsLoader searchParams={searchParams} />
     </Suspense>
   );
 }

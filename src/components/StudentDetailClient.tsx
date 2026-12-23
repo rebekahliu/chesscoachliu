@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { getBalanceStatus } from "@/lib/billing";
 import {
   computeAge,
   formatCurrency,
@@ -102,6 +103,7 @@ export default function StudentDetailClient({
   const [paymentDateTime, setPaymentDateTime] = useState(() =>
     toLocalDateTimeInputValue()
   );
+  const [paymentNote, setPaymentNote] = useState("");
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -392,6 +394,7 @@ export default function StudentDetailClient({
           amount: Number(paymentAmount),
           source: paymentSource,
           datetime: localDateTimeInputToIso(paymentDateTime),
+          note: paymentNote.trim() || null,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -400,6 +403,7 @@ export default function StudentDetailClient({
         return;
       }
       setPaymentAmount("");
+      setPaymentNote("");
       router.refresh();
     } catch {
       setError("Network error while recording payment.");
@@ -1080,6 +1084,7 @@ export default function StudentDetailClient({
                     <th>Date / Time</th>
                     <th>Class</th>
                     <th>Location</th>
+                    <th className="text-right">Rate</th>
                     <th className="text-right">Duration</th>
                   </tr>
                 </thead>
@@ -1109,6 +1114,23 @@ export default function StudentDetailClient({
                         )}
                       </td>
                       <td className="text-right tabular">
+                        <strong>
+                          {formatCurrency(sess.effectiveRatePerStudent)}
+                        </strong>
+                        {sess.pricePerStudentOverride !== null && (
+                          <span
+                            className="badge badge-brass badge-compact"
+                            style={{ marginLeft: 4 }}
+                          >
+                            custom
+                          </span>
+                        )}
+                        <span className="sub-text">
+                          {sess.students.length} student
+                          {sess.students.length === 1 ? "" : "s"}
+                        </span>
+                      </td>
+                      <td className="text-right tabular">
                         {sess.classDuration ? `${sess.classDuration} min` : "—"}
                       </td>
                     </tr>
@@ -1124,12 +1146,43 @@ export default function StudentDetailClient({
           <div className="card-header">
             <div>
               <h2 className="card-title">Payment History</h2>
-              <p className="card-subtitle tabular">
-                Total paid: <strong>{formatCurrency(student.totalPaid)}</strong>
+              <p className="card-subtitle tabular" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span>
+                  Paid: <strong>{formatCurrency(student.totalPaid)}</strong>
+                </span>
+                <span>·</span>
+                <span>
+                  Charged: <strong>{formatCurrency(student.totalCharged)}</strong>
+                </span>
+                {(() => {
+                  const status = getBalanceStatus(student.currentBalance);
+                  if (status === "owes") {
+                    return (
+                      <span className="badge badge-err badge-compact">
+                        Owes {formatCurrency(Math.abs(student.currentBalance))}
+                      </span>
+                    );
+                  }
+                  if (status === "overpaid") {
+                    return (
+                      <span className="badge badge-green badge-compact">
+                        Overpaid {formatCurrency(student.currentBalance)}
+                      </span>
+                    );
+                  }
+                  return (
+                    <span className="badge badge-neutral badge-compact">
+                      Settled
+                    </span>
+                  );
+                })()}
               </p>
             </div>
-            <Link href="/payments" className="btn btn-secondary btn-sm">
-              All Payments →
+            <Link
+              href={`/payments?student=${student.id}`}
+              className="btn btn-secondary btn-sm"
+            >
+              Monthly Statement →
             </Link>
           </div>
           {student.payments.length === 0 ? (
@@ -1152,7 +1205,10 @@ export default function StudentDetailClient({
                 <tbody>
                   {student.payments.map((p) => (
                     <tr key={p.id}>
-                      <td className="tabular">{formatDateTime(p.datetime)}</td>
+                      <td className="tabular">
+                        {formatDateTime(p.datetime)}
+                        {p.note && <span className="sub-text">{p.note}</span>}
+                      </td>
                       <td>
                         <span className="badge badge-neutral">{p.source}</span>
                       </td>
@@ -1222,6 +1278,20 @@ export default function StudentDetailClient({
                 required
                 value={paymentDateTime}
                 onChange={(e) => setPaymentDateTime(e.target.value)}
+              />
+            </div>
+            <div className="form-field" style={{ minWidth: 140 }}>
+              <label htmlFor="pay-note" className="form-label">
+                Note (optional)
+              </label>
+              <input
+                id="pay-note"
+                type="text"
+                maxLength={240}
+                className="input"
+                placeholder="Optional memo"
+                value={paymentNote}
+                onChange={(e) => setPaymentNote(e.target.value)}
               />
             </div>
             <button type="submit" className="btn btn-primary" disabled={busy}>

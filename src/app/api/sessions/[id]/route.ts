@@ -70,6 +70,11 @@ export async function PATCH(
         updateValues.classId = parsed.data.classId;
       if (parsed.data.datetime !== undefined)
         updateValues.datetime = new Date(parsed.data.datetime);
+      if (parsed.data.pricePerStudent !== undefined)
+        updateValues.pricePerStudent =
+          parsed.data.pricePerStudent !== null
+            ? parsed.data.pricePerStudent.toFixed(2)
+            : null;
 
       let row;
       if (Object.keys(updateValues).length > 0) {
@@ -107,12 +112,18 @@ export async function PATCH(
       return NextResponse.json({ error: "Session not found." }, { status: 404 });
     }
 
+    const priceOverride =
+      updated.pricePerStudent !== null && updated.pricePerStudent !== undefined
+        ? Number(updated.pricePerStudent)
+        : null;
+
     return NextResponse.json(
       {
         session: {
           id: updated.id,
           classId: updated.classId,
           datetime: updated.datetime.toISOString(),
+          pricePerStudentOverride: priceOverride,
         },
       },
       { status: 200 }
