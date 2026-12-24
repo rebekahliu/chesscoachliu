@@ -6,10 +6,13 @@ import { useMemo, useState } from "react";
 import DbBanner from "@/components/DbBanner";
 import {
   computeAge,
+  formatCompactRelativeAge,
   formatCompactSupplementMonth,
+  formatPacificDateTime,
   formatProvisionalTag,
   formatShortDate,
   formatSupplementMonth,
+  getRatingRecencyTier,
 } from "@/lib/format";
 import type {
   ClassDto,
@@ -23,6 +26,7 @@ interface Props {
   dbStatus: DatabaseStatus;
   initialStudents: StudentSummaryDto[];
   classes: ClassDto[];
+  renderedAt: string;
 }
 
 type SortKey = "name" | "age" | "uscfLive" | "uscfOfficial" | "chessCom";
@@ -94,6 +98,28 @@ function DeltaBadge({ delta }: { delta: number | null }) {
   );
 }
 
+function RatingAgeTag({
+  recordedAt,
+  nowMs,
+  label = "Last changed",
+}: {
+  recordedAt: string;
+  nowMs: number;
+  label?: string;
+}) {
+  const age = formatCompactRelativeAge(recordedAt, nowMs);
+  const tier = getRatingRecencyTier(recordedAt, nowMs);
+  if (!age || !tier) return null;
+  return (
+    <span
+      className={`rating-age-tag rating-age-${tier} tabular`}
+      title={`${label}: ${formatPacificDateTime(recordedAt)}`}
+    >
+      {age}
+    </span>
+  );
+}
+
 function getGenderRowClass(gender: StudentGender | null): string {
   if (gender === "male") return "row-gender-male";
   if (gender === "female") return "row-gender-female";
@@ -119,9 +145,18 @@ export default function StudentSummaryClient({
   dbStatus,
   initialStudents,
   classes,
+  renderedAt,
 }: Props) {
   const router = useRouter();
   const dbReady = dbStatus.status === "connected";
+
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [referenceNowMs, setReferenceNowMs] = useState(() =>
+    Date.parse(renderedAt)
+  );
+  const nowMs = Number.isFinite(referenceNowMs)
+    ? referenceNowMs
+    : Date.parse(renderedAt);
 
   const [search, setSearch] = useState("");
   const [classFilter, setClassFilter] = useState<string>("all");
@@ -138,6 +173,25 @@ export default function StudentSummaryClient({
   } | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const latestRecordedAt = useMemo(() => {
+    let latest: string | null = null;
+    for (const s of initialStudents) {
+      const candidates = [
+        s.latestUscfCurrent?.recordedAt,
+        s.latestUscfOfficial?.recordedAt,
+        s.upcomingUscfOfficial?.recordedAt,
+        s.latestChessCom?.recordedAt,
+      ];
+      for (const ts of candidates) {
+        if (!ts) continue;
+        if (!latest || Date.parse(ts) > Date.parse(latest)) {
+          latest = ts;
+        }
+      }
+    }
+    return latest;
+  }, [initialStudents]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -300,6 +354,14 @@ export default function StudentSummaryClient({
         return;
       }
 
+      if (data.syncedAt) {
+        setLastSyncedAt(data.syncedAt);
+        const syncedMs = Date.parse(data.syncedAt);
+        if (Number.isFinite(syncedMs)) {
+          setReferenceNowMs(syncedMs);
+        }
+      }
+
       const total = data.totalStudents ?? 0;
       const inserted = data.inserted ?? 0;
       const updated = data.updated ?? 0;
@@ -353,6 +415,29 @@ export default function StudentSummaryClient({
             Rating progress, recent changes, and national standings. Open any
             student profile for full history and payments.
           </p>
+          {(lastSyncedAt || latestRecordedAt) &&
+            (() => {
+              const refIso = lastSyncedAt ?? latestRecordedAt!;
+              const age = formatCompactRelativeAge(refIso, nowMs);
+              const tier = getRatingRecencyTier(refIso, nowMs) ?? "recent";
+              const ageLabel =
+                age === null ? "" : age === "now" ? "just now" : `${age} ago`;
+              const text = lastSyncedAt
+                ? `Last synced ${ageLabel}`
+                : `Latest rating change ${ageLabel}`;
+              const tooltip = lastSyncedAt
+                ? `Last synced ${formatPacificDateTime(lastSyncedAt)} · Daily auto-sync runs at 6:00 AM PT`
+                : `Most recent recorded rating change: ${formatPacificDateTime(refIso)} · Daily auto-sync runs at 6:00 AM PT`;
+              return (
+                <div className="sync-status-note tabular" title={tooltip}>
+                  <span
+                    className={`sync-status-dot sync-status-dot-${tier}`}
+                    aria-hidden="true"
+                  />
+                  <span>{text}</span>
+                </div>
+              );
+            })()}
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button
@@ -505,28 +590,28 @@ export default function StudentSummaryClient({
                       Age{sortIndicator("age")}
                     </button>
                   </th>
-                  <th className="text-right">
+                  <th>
                     <button
                       type="button"
-                      className="th-sort-btn th-sort-btn-right"
+                      className="th-sort-btn"
                       onClick={() => handleSort("uscfLive")}
                     >
                       USCF Live{sortIndicator("uscfLive")}
                     </button>
                   </th>
-                  <th className="text-right">
+                  <th>
                     <button
                       type="button"
-                      className="th-sort-btn th-sort-btn-right"
+                      className="th-sort-btn"
                       onClick={() => handleSort("uscfOfficial")}
                     >
                       USCF Official{sortIndicator("uscfOfficial")}
                     </button>
                   </th>
-                  <th className="text-right">
+                  <th>
                     <button
                       type="button"
-                      className="th-sort-btn th-sort-btn-right"
+                      className="th-sort-btn"
                       onClick={() => handleSort("chessCom")}
                     >
                       chess.com{sortIndicator("chessCom")}
@@ -573,12 +658,37 @@ export default function StudentSummaryClient({
                       `Next: ${upcoming.rating}${upcomingMonth ? ` (${upcomingMonth})` : ""}`
                     );
                   }
+                  if (official) {
+                    officialTooltipParts.push(
+                      `Recorded: ${formatPacificDateTime(official.recordedAt)}`
+                    );
+                  }
+                  const liveTooltipParts: string[] = [];
+                  if (student.uscfId) {
+                    liveTooltipParts.push(`USCF ID: ${student.uscfId}`);
+                  }
+                  if (live) {
+                    liveTooltipParts.push(
+                      `Last changed: ${formatPacificDateTime(live.recordedAt)}`
+                    );
+                  }
                   const chessCom = student.latestChessCom;
                   const chessComHandle =
                     student.chessComId?.trim().replace(/^@/, "") || null;
                   const chessComUrl = chessComHandle
                     ? `https://www.chess.com/member/${encodeURIComponent(chessComHandle)}`
                     : null;
+                  const chessComTooltipParts: string[] = [];
+                  if (chessComHandle) {
+                    chessComTooltipParts.push(
+                      `Open ${chessComHandle} on chess.com`
+                    );
+                  }
+                  if (chessCom) {
+                    chessComTooltipParts.push(
+                      `Last changed: ${formatPacificDateTime(chessCom.recordedAt)}`
+                    );
+                  }
 
                   const studentTooltipParts: string[] = [];
                   if (student.uscfId) studentTooltipParts.push(`USCF: ${student.uscfId}`);
@@ -618,8 +728,8 @@ export default function StudentSummaryClient({
                         )}
                       </td>
                       <td
-                        className="text-right tabular"
-                        title={student.uscfId ? `USCF ID: ${student.uscfId}` : undefined}
+                        className="tabular"
+                        title={liveTooltipParts.join(" · ") || undefined}
                       >
                         {live ? (
                           <>
@@ -628,13 +738,17 @@ export default function StudentSummaryClient({
                               <span className="rating-meta-tag">{liveProv}</span>
                             )}
                             <DeltaBadge delta={live.delta} />
+                            <RatingAgeTag
+                              recordedAt={live.recordedAt}
+                              nowMs={nowMs}
+                            />
                           </>
                         ) : (
                           <span style={{ color: "var(--ink-muted)" }}>—</span>
                         )}
                       </td>
                       <td
-                        className="text-right tabular"
+                        className="tabular"
                         title={officialTooltipParts.join(" · ") || undefined}
                       >
                         {official ? (
@@ -651,18 +765,21 @@ export default function StudentSummaryClient({
                               </span>
                             )}
                             <DeltaBadge delta={official.delta} />
+                            {!officialMonthShort && (
+                              <RatingAgeTag
+                                recordedAt={official.recordedAt}
+                                nowMs={nowMs}
+                                label="Recorded"
+                              />
+                            )}
                           </>
                         ) : (
                           <span style={{ color: "var(--ink-muted)" }}>—</span>
                         )}
                       </td>
                       <td
-                        className="text-right tabular"
-                        title={
-                          chessComHandle
-                            ? `Open ${chessComHandle} on chess.com`
-                            : undefined
-                        }
+                        className="tabular"
+                        title={chessComTooltipParts.join(" · ") || undefined}
                       >
                         {chessCom && chessComUrl ? (
                           <>
@@ -674,14 +791,22 @@ export default function StudentSummaryClient({
                               aria-label={`Open ${student.name}'s chess.com profile (${chessComHandle})`}
                             >
                               <strong>{chessCom.rating}</strong>
+                              <DeltaBadge delta={chessCom.delta} />
                               <ExternalLinkIcon />
                             </a>
-                            <DeltaBadge delta={chessCom.delta} />
+                            <RatingAgeTag
+                              recordedAt={chessCom.recordedAt}
+                              nowMs={nowMs}
+                            />
                           </>
                         ) : chessCom ? (
                           <>
                             <strong>{chessCom.rating}</strong>
                             <DeltaBadge delta={chessCom.delta} />
+                            <RatingAgeTag
+                              recordedAt={chessCom.recordedAt}
+                              nowMs={nowMs}
+                            />
                           </>
                         ) : chessComUrl ? (
                           <a
@@ -913,7 +1038,7 @@ export default function StudentSummaryClient({
                       <p className="form-hint">
                         No classes created yet. You can{" "}
                         <Link
-                          href="/classes"
+                          href="/calendar#all-classes"
                           style={{ color: "var(--accent)", textDecoration: "underline" }}
                           onClick={() => setModalOpen(false)}
                         >

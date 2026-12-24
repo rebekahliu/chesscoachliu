@@ -16,7 +16,8 @@ import {
   type ParsedUscfRating,
 } from "./uscf-sync";
 
-const INTER_STUDENT_DELAY_MS = 250;
+const INTER_STUDENT_USCF_DELAY_MS = 400;
+const INTER_STUDENT_CHESSCOM_DELAY_MS = 200;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -140,7 +141,10 @@ export async function syncRatings(options?: {
   for (let i = 0; i < targetStudents.length; i++) {
     const student = targetStudents[i];
     if (i > 0) {
-      await sleep(INTER_STUDENT_DELAY_MS);
+      const prevHadUscf = Boolean(targetStudents[i - 1]?.uscfId);
+      await sleep(
+        prevHadUscf ? INTER_STUDENT_USCF_DELAY_MS : INTER_STUDENT_CHESSCOM_DELAY_MS
+      );
     }
 
     const studentRows = rowsByStudent.get(student.id) ?? [];

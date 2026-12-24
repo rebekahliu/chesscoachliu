@@ -11,11 +11,6 @@ const NAV_ITEMS = [
     match: (p: string) => p === "/" || p.startsWith("/students"),
   },
   {
-    href: "/classes",
-    label: "Classes",
-    match: (p: string) => p.startsWith("/classes"),
-  },
-  {
     href: "/calendar",
     label: "Calendar",
     match: (p: string) => p.startsWith("/calendar"),
@@ -65,9 +60,28 @@ function StaticNavLinks() {
   );
 }
 
+const IS_LOCAL_PROD_DB =
+  process.env.NODE_ENV !== "production" &&
+  process.env.NEXT_PUBLIC_LOCAL_PROD_DB === "1";
+const LOCAL_PROD_DB_HOST =
+  process.env.NEXT_PUBLIC_LOCAL_PROD_DB_HOST?.trim() || "";
+
 export default function NavBar() {
   return (
     <header className="site-header">
+      {IS_LOCAL_PROD_DB && (
+        <div className="prod-db-banner" role="alert">
+          <div className="prod-db-banner-inner">
+            <span className="prod-db-badge">PROD DB</span>
+            <span className="prod-db-message">
+              Local dev is connected to the live production database — all changes affect real data.
+            </span>
+            {LOCAL_PROD_DB_HOST && (
+              <span className="prod-db-host mono">{LOCAL_PROD_DB_HOST}</span>
+            )}
+          </div>
+        </div>
+      )}
       <div className="nav-inner">
         <Link href="/" className="brand">
           <span className="brand-mark" aria-hidden="true">

@@ -1,4 +1,7 @@
+import { PACIFIC_TIMEZONE } from "./pacific-time";
 import type { StudentGender } from "./types";
+
+export type RatingRecencyTier = "fresh" | "recent" | "older";
 
 export function formatCurrency(amount: number): string {
   return new Intl.NumberFormat("en-US", {
@@ -253,4 +256,63 @@ export function formatGenderLabel(
   if (gender === "female") return "Female";
   if (gender === "male") return "Male";
   return "—";
+}
+
+export function formatPacificDateTime(
+  isoDateTime: string | null | undefined
+): string {
+  if (!isoDateTime) return "—";
+  const date = new Date(isoDateTime);
+  if (Number.isNaN(date.getTime())) return isoDateTime;
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: PACIFIC_TIMEZONE,
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  }).format(date);
+}
+
+export function formatCompactRelativeAge(
+  isoDateTime: string | null | undefined,
+  nowMs: number
+): string | null {
+  if (!isoDateTime) return null;
+  const ts = Date.parse(isoDateTime);
+  if (Number.isNaN(ts)) return null;
+  const diffMs = Math.max(0, nowMs - ts);
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 60) {
+    return minutes < 1 ? "now" : `${minutes}m`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return `${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  if (days < 14) {
+    return `${days}d`;
+  }
+  if (days < 60) {
+    return `${Math.floor(days / 7)}w`;
+  }
+  if (days < 365) {
+    return `${Math.floor(days / 30)}mo`;
+  }
+  return `${Math.floor(days / 365)}y`;
+}
+
+export function getRatingRecencyTier(
+  isoDateTime: string | null | undefined,
+  nowMs: number
+): RatingRecencyTier | null {
+  if (!isoDateTime) return null;
+  const ts = Date.parse(isoDateTime);
+  if (Number.isNaN(ts)) return null;
+  const days = Math.max(0, nowMs - ts) / 86_400_000;
+  if (days <= 7) return "fresh";
+  if (days <= 30) return "recent";
+  return "older";
 }

@@ -12,6 +12,7 @@ async function StudentSummaryLoader() {
       dbStatus={data.dbStatus}
       initialStudents={data.students}
       classes={data.classes}
+      renderedAt={new Date().toISOString()}
     />
   );
 }

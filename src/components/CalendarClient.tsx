@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import DbBanner from "@/components/DbBanner";
 import {
   formatDurationShort,
+  formatScheduleSlot,
   formatTime12h,
   formatTimeRange,
 } from "@/lib/format";
@@ -18,6 +19,7 @@ import {
 } from "@/lib/pacific-time";
 import {
   CLASS_LOCATIONS,
+  CLASS_TYPE_SUGGESTIONS,
   WEEKDAYS,
   type AvailabilityOverrideDto,
   type AvailabilityOverrideKind,
@@ -50,6 +52,31 @@ interface RuleDraft {
   startTime: string;
   endTime: string;
 }
+
+interface ScheduleSlotDraft {
+  dayOfWeek: number;
+  startTime: string;
+}
+
+interface ClassFormState {
+  id: number | null;
+  name: string;
+  type: string;
+  location: ClassLocation;
+  capacity: string;
+  duration: string;
+  schedules: ScheduleSlotDraft[];
+}
+
+const EMPTY_CLASS_FORM: ClassFormState = {
+  id: null,
+  name: "",
+  type: "general",
+  location: "online",
+  capacity: "8",
+  duration: "60",
+  schedules: [],
+};
 
 const HOUR_HEIGHT = 64;
 const DEFAULT_MIN_HOUR = 9;
@@ -150,6 +177,13 @@ function layoutDayEvents(
   return positioned;
 }
 
+function getLogSessionHref(ev: CalendarEventDto): string | null {
+  if (!ev.classId) return null;
+  return `/sessions?classId=${ev.classId}&datetime=${encodeURIComponent(
+    pacificDateTimeToLocalInput(ev.date, ev.startTime)
+  )}`;
+}
+
 export default function CalendarClient({
   dbStatus,
   initialCalendar,
@@ -238,6 +272,12 @@ export default function CalendarClient({
   // Weekly recurring availability rules modal state
   const [hoursModalOpen, setHoursModalOpen] = useState(false);
   const [rulesDraft, setRulesDraft] = useState<RuleDraft[]>([]);
+
+  // Class create/edit/delete state
+  const [classModalOpen, setClassModalOpen] = useState(false);
+  const [classForm, setClassForm] = useState<ClassFormState>(EMPTY_CLASS_FORM);
+  const [classModalError, setClassModalError] = useState<string | null>(null);
+  const [deletingClassId, setDeletingClassId] = useState<number | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -452,6 +492,62 @@ export default function CalendarClient({
     setHoursModalOpen(true);
   }
 
+  function openClassModal(cls?: ClassDto) {
+    setError(null);
+    setClassModalError(null);
+    setSelectedEvent(null);
+    setSelectedGhost(null);
+    setSlotAction(null);
+    if (cls) {
+      setClassForm({
+        id: cls.id,
+        name: cls.name,
+        type: cls.type,
+        location: cls.location,
+        capacity: String(cls.capacity),
+        duration: String(cls.duration),
+        schedules: cls.schedules.map((s) => ({
+          dayOfWeek: s.dayOfWeek,
+          startTime: s.startTime,
+        })),
+      });
+    } else {
+      setClassForm(EMPTY_CLASS_FORM);
+    }
+    setClassModalOpen(true);
+  }
+
+  function addClassScheduleSlot() {
+    setClassForm((prev) => {
+      const usedDays = new Set(prev.schedules.map((s) => s.dayOfWeek));
+      const nextDay =
+        WEEKDAYS.find((d) => !usedDays.has(d.value))?.value ?? 1;
+      return {
+        ...prev,
+        schedules: [...prev.schedules, { dayOfWeek: nextDay, startTime: "19:00" }],
+      };
+    });
+  }
+
+  function updateClassScheduleSlot(
+    index: number,
+    patch: Partial<ScheduleSlotDraft>
+  ) {
+    setClassForm((prev) => ({
+      ...prev,
+      schedules: prev.schedules.map((slot, i) =>
+        i === index ? { ...slot, ...patch } : slot
+      ),
+    }));
+  }
+
+  function removeClassScheduleSlot(index: number) {
+    setClassForm((prev) => ({
+      ...prev,
+      schedules: prev.schedules.filter((_, i) => i !== index),
+    }));
+  }
+
   // Copy open slots to clipboard
   async function handleCopyOpenSlots() {
     const lines: string[] = [
@@ -612,6 +708,71 @@ export default function CalendarClient({
       await refreshCurrentWeek();
     } catch {
       setError("Network error while removing override.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleQuickRemoveEvent(ev: CalendarEventDto) {
+    if (!dbReady || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      if (ev.source === "irregular") {
+        if (ev.overrideId === null) return;
+        const res = await fetch(
+          `/api/schedule-overrides/${ev.overrideId}?scope=single`,
+          { method: "DELETE" }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(data.error ?? "Failed to delete irregular class.");
+          return;
+        }
+        showToast(`Deleted ${ev.title}`);
+        await refreshCurrentWeek();
+        return;
+      }
+
+      if (ev.classScheduleId && ev.originalDate) {
+        const res = await fetch("/api/schedule-overrides", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "cancel",
+            classScheduleId: ev.classScheduleId,
+            originalDate: ev.originalDate,
+            repeatWeeks: 1,
+            note: null,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(data.error ?? "Failed to cancel class occurrence.");
+          return;
+        }
+        showToast(
+          `Cancelled ${ev.title} for ${formatIsoDateShort(ev.originalDate)}`
+        );
+        await refreshCurrentWeek();
+        return;
+      }
+
+      if (ev.overrideId !== null) {
+        const res = await fetch(
+          `/api/schedule-overrides/${ev.overrideId}?scope=single`,
+          { method: "DELETE" }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(data.error ?? "Failed to remove class occurrence.");
+          return;
+        }
+        showToast(`Removed ${ev.title}`);
+        await refreshCurrentWeek();
+      }
+    } catch {
+      setError("Network error while updating class occurrence.");
     } finally {
       setSubmitting(false);
     }
@@ -795,6 +956,73 @@ export default function CalendarClient({
 
   function removeDraftRule(index: number) {
     setRulesDraft((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  async function handleSubmitClass(e: React.FormEvent) {
+    e.preventDefault();
+    setClassModalError(null);
+    setSubmitting(true);
+    try {
+      const payload = {
+        name: classForm.name.trim(),
+        type: classForm.type.trim(),
+        location: classForm.location,
+        capacity: Number(classForm.capacity),
+        duration: Number(classForm.duration),
+        schedules: classForm.schedules.map((s) => ({
+          dayOfWeek: Number(s.dayOfWeek),
+          startTime: s.startTime,
+        })),
+      };
+      const url =
+        classForm.id === null ? "/api/classes" : `/api/classes/${classForm.id}`;
+      const method = classForm.id === null ? "POST" : "PATCH";
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setClassModalError(data.error ?? "Failed to save class.");
+        return;
+      }
+      setClassModalOpen(false);
+      showToast(
+        classForm.id === null
+          ? `Created class "${payload.name}"`
+          : `Updated class "${payload.name}"`
+      );
+      await refreshCurrentWeek();
+    } catch {
+      setClassModalError("Network error while saving class.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleDeleteClass(cls: ClassDto) {
+    const confirmed = window.confirm(
+      `Delete class "${cls.name}"? Enrolled students will be unassigned and past sessions will keep their attendance records.`
+    );
+    if (!confirmed) return;
+
+    setDeletingClassId(cls.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/classes/${cls.id}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to delete class.");
+        return;
+      }
+      showToast(`Deleted class "${cls.name}"`);
+      await refreshCurrentWeek();
+    } catch {
+      setError("Network error while deleting class.");
+    } finally {
+      setDeletingClassId(null);
+    }
   }
 
   return (
@@ -1162,15 +1390,26 @@ export default function CalendarClient({
                               ? "week-event-online"
                               : "week-event-inperson";
                       const ultraCompact = heightPx < 42;
+                      const logSessionHref = getLogSessionHref(ev);
 
                       return (
-                        <button
+                        <div
                           key={ev.key}
-                          type="button"
+                          role="button"
+                          tabIndex={0}
                           onClick={() => openEventModal(ev)}
+                          onKeyDown={(e) => {
+                            if (
+                              e.target === e.currentTarget &&
+                              (e.key === "Enter" || e.key === " ")
+                            ) {
+                              e.preventDefault();
+                              openEventModal(ev);
+                            }
+                          }}
                           className={`week-event ${sourceClass}${
                             ultraCompact ? " cal-event-compact" : ""
-                          }`}
+                          }${logSessionHref ? " cal-event-has-log" : ""}`}
                           style={{
                             top: topPx + 1,
                             height: heightPx,
@@ -1187,56 +1426,117 @@ export default function CalendarClient({
                               : ""
                           }. Click for options.`}
                         >
-                          {ultraCompact ? (
-                            <div className="cal-event-inline">
-                              <span className="week-event-title cal-inline-title">
-                                {ev.title}
-                              </span>
-                              <span className="week-event-time tabular">
-                                {formatTime12h(ev.startTime)}
-                              </span>
-                            </div>
-                          ) : (
-                            <>
-                              <div className="week-event-top">
-                                <span className="week-event-time tabular">
-                                  {timeLabel}
+                          <button
+                            type="button"
+                            className="cal-event-action-btn cal-event-action-x"
+                            disabled={!dbReady || submitting}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleQuickRemoveEvent(ev);
+                            }}
+                            title={
+                              ev.source === "irregular"
+                                ? `Delete ${ev.title}`
+                                : `Cancel ${ev.title} on ${day.dateLabel}`
+                            }
+                            aria-label={
+                              ev.source === "irregular"
+                                ? `Delete ${ev.title}`
+                                : `Cancel ${ev.title} on ${day.dateLabel}`
+                            }
+                          >
+                            <svg
+                              width="10"
+                              height="10"
+                              viewBox="0 0 16 16"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M4 4l8 8M12 4l-8 8" />
+                            </svg>
+                          </button>
+
+                          {logSessionHref && (
+                            <Link
+                              href={logSessionHref}
+                              className="cal-event-action-btn cal-event-action-check"
+                              onClick={(e) => e.stopPropagation()}
+                              title={`Log session for ${ev.title}`}
+                              aria-label={`Log session for ${ev.title} on ${day.dateLabel}`}
+                            >
+                              <svg
+                                width="10"
+                                height="10"
+                                viewBox="0 0 16 16"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2.2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="M3 8.5l3.5 3.5L13 4.5" />
+                              </svg>
+                            </Link>
+                          )}
+
+                          <div className="cal-event-content">
+                            {ultraCompact ? (
+                              <div className="cal-event-inline">
+                                <span className="week-event-title cal-inline-title">
+                                  {ev.title}
                                 </span>
-                                {ev.source === "rescheduled" && (
-                                  <span className="cal-pill cal-pill-moved">
-                                    Moved
+                                <span className="week-event-time tabular">
+                                  {formatTime12h(ev.startTime)}
+                                </span>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="week-event-top">
+                                  <span className="week-event-time tabular">
+                                    {timeLabel}
                                   </span>
-                                )}
-                                {ev.source === "irregular" && (
-                                  <span className="cal-pill cal-pill-irregular">
-                                    Irreg
-                                  </span>
-                                )}
-                                {ev.source === "permanent" &&
-                                  ev.outsideAvailability && (
-                                    <span
-                                      className="cal-pill cal-pill-outside"
-                                      title="Overlaps unavailable / break hours"
-                                    >
-                                      Off-hr
+                                  {ev.source === "rescheduled" && (
+                                    <span className="cal-pill cal-pill-moved">
+                                      Moved
                                     </span>
                                   )}
-                              </div>
-                              <div className="week-event-title">{ev.title}</div>
-                              {heightPx >= 66 && (
-                                <div className="week-event-meta">
-                                  {ev.source === "rescheduled" &&
-                                  ev.movedFromLabel
-                                    ? `from ${ev.movedFromLabel}`
-                                    : ev.source === "irregular" &&
-                                        ev.studentName
-                                      ? ev.studentName
-                                      : `${ev.classType ?? "class"} · ${ev.location}`}
+                                  {ev.source === "irregular" && (
+                                    <span className="cal-pill cal-pill-irregular">
+                                      Irreg
+                                    </span>
+                                  )}
+                                  {ev.source === "permanent" &&
+                                    ev.outsideAvailability && (
+                                      <span
+                                        className="cal-pill cal-pill-outside"
+                                        title="Overlaps unavailable / break hours"
+                                      >
+                                        Off-hr
+                                      </span>
+                                    )}
                                 </div>
-                              )}
-                            </>
-                          )}
-                        </button>
+                                <div className="week-event-title">
+                                  {ev.title}
+                                </div>
+                                {heightPx >= 66 && (
+                                  <div className="week-event-meta">
+                                    {ev.source === "rescheduled" &&
+                                    ev.movedFromLabel
+                                      ? `from ${ev.movedFromLabel}`
+                                      : ev.source === "irregular" &&
+                                          ev.studentName
+                                        ? ev.studentName
+                                        : `${ev.classType ?? "class"} · ${ev.location}`}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
                       );
                     })}
                     {/* Layer 5: Current time indicator line */}
@@ -1343,6 +1643,133 @@ export default function CalendarClient({
             </div>
           ))}
         </div>
+      </section>
+
+      {/* All Classes Management Table */}
+      <section id="all-classes" className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">All Classes</h2>
+            <span className="card-subtitle tabular">
+              {classes.length} class{classes.length === 1 ? "" : "es"}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={!dbReady}
+            onClick={() => openClassModal()}
+          >
+            + Add Class
+          </button>
+        </div>
+        {classes.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-state-title">No classes yet</div>
+            <p className="empty-state-desc">
+              Create your first class (e.g. general, endgame, middlegame,
+              online or in person) to assign students and log sessions.
+            </p>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!dbReady}
+              onClick={() => openClassModal()}
+            >
+              + Add Class
+            </button>
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Typical Schedule</th>
+                  <th>Type</th>
+                  <th>Location</th>
+                  <th className="text-right">Enrolled / Capacity</th>
+                  <th className="text-right">Duration</th>
+                  <th className="text-right">Sessions</th>
+                  <th className="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {classes.map((cls) => {
+                  const full = cls.enrolledCount >= cls.capacity;
+                  return (
+                    <tr key={cls.id}>
+                      <td>
+                        <strong>{cls.name}</strong>
+                      </td>
+                      <td>
+                        {cls.schedules.length === 0 ? (
+                          <span className="badge badge-neutral">Flexible</span>
+                        ) : (
+                          <div className="chips">
+                            {cls.schedules.map((s) => (
+                              <span
+                                key={s.id}
+                                className="badge badge-brass tabular"
+                              >
+                                {formatScheduleSlot(s)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <span className="badge badge-green">{cls.type}</span>
+                      </td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            cls.location === "online"
+                              ? "badge-info"
+                              : "badge-neutral"
+                          }`}
+                        >
+                          {cls.location}
+                        </span>
+                      </td>
+                      <td className="text-right tabular">
+                        <span
+                          className={`badge ${
+                            full ? "badge-warn" : "badge-neutral"
+                          }`}
+                        >
+                          {cls.enrolledCount} / {cls.capacity}
+                        </span>
+                      </td>
+                      <td className="text-right tabular">{cls.duration} min</td>
+                      <td className="text-right tabular">{cls.sessionCount}</td>
+                      <td>
+                        <div className="table-actions">
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={!dbReady}
+                            onClick={() => openClassModal(cls)}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            disabled={!dbReady || deletingClassId === cls.id}
+                            onClick={() => handleDeleteClass(cls)}
+                          >
+                            {deletingClassId === cls.id ? "…" : "Delete"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {/* Quick Action Modal when clicking an Available Slot */}
@@ -1595,27 +2022,32 @@ export default function CalendarClient({
                       </>
                     )}
 
-                  {selectedEvent.classId && (
-                    <Link
-                      href={`/sessions?classId=${
-                        selectedEvent.classId
-                      }&datetime=${encodeURIComponent(
-                        pacificDateTimeToLocalInput(
-                          selectedEvent.date,
-                          selectedEvent.startTime
-                        )
-                      )}`}
-                      className="btn btn-secondary btn-sm"
-                    >
-                      Log Session →
-                    </Link>
-                  )}
+                  {(() => {
+                    const href = getLogSessionHref(selectedEvent);
+                    if (!href) return null;
+                    return (
+                      <Link href={href} className="btn btn-secondary btn-sm">
+                        Log Session →
+                      </Link>
+                    );
+                  })()}
 
-                  {selectedEvent.source === "permanent" && (
-                    <Link href="/classes" className="btn btn-ghost btn-sm">
-                      Edit Permanent Class
-                    </Link>
-                  )}
+                  {selectedEvent.source === "permanent" &&
+                    selectedEvent.classId !== null && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={!dbReady}
+                        onClick={() => {
+                          const cls = classes.find(
+                            (c) => c.id === selectedEvent.classId
+                          );
+                          if (cls) openClassModal(cls);
+                        }}
+                      >
+                        Edit Permanent Class
+                      </button>
+                    )}
                 </div>
               )}
 
@@ -2406,6 +2838,278 @@ export default function CalendarClient({
                   disabled={submitting}
                 >
                   {submitting ? "Saving…" : "Save Weekly Hours"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Class Modal */}
+      {classModalOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setClassModalOpen(false)}
+        >
+          <div
+            className="modal-panel"
+            style={{ maxWidth: 620 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2 className="modal-title">
+                {classForm.id === null ? "Add Class" : "Edit Class"}
+              </h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setClassModalOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+            <form
+              className="modal-body section-stack"
+              onSubmit={handleSubmitClass}
+            >
+              {classModalError && (
+                <div
+                  className="banner banner-err"
+                  role="alert"
+                  style={{ marginBottom: 0 }}
+                >
+                  <span>{classModalError}</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setClassModalError(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              <div className="form-grid-2">
+                <div className="form-field form-field-full">
+                  <label htmlFor="c-name" className="form-label">
+                    Class Name *
+                  </label>
+                  <input
+                    id="c-name"
+                    type="text"
+                    className="input"
+                    required
+                    placeholder="e.g. Saturday Endgame Lab"
+                    value={classForm.name}
+                    onChange={(e) =>
+                      setClassForm((prev) => ({
+                        ...prev,
+                        name: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="c-type" className="form-label">
+                    Type *
+                  </label>
+                  <input
+                    id="c-type"
+                    list="class-type-options"
+                    className="input"
+                    required
+                    placeholder="general, endgame, middlegame…"
+                    value={classForm.type}
+                    onChange={(e) =>
+                      setClassForm((prev) => ({
+                        ...prev,
+                        type: e.target.value,
+                      }))
+                    }
+                  />
+                  <datalist id="class-type-options">
+                    {CLASS_TYPE_SUGGESTIONS.map((t) => (
+                      <option key={t} value={t} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="c-loc" className="form-label">
+                    Location *
+                  </label>
+                  <select
+                    id="c-loc"
+                    className="select"
+                    value={classForm.location}
+                    onChange={(e) =>
+                      setClassForm((prev) => ({
+                        ...prev,
+                        location: e.target.value as ClassLocation,
+                      }))
+                    }
+                  >
+                    {CLASS_LOCATIONS.map((loc) => (
+                      <option key={loc} value={loc}>
+                        {loc}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="c-cap" className="form-label">
+                    Capacity *
+                  </label>
+                  <input
+                    id="c-cap"
+                    type="number"
+                    min={1}
+                    max={500}
+                    required
+                    className="input tabular"
+                    value={classForm.capacity}
+                    onChange={(e) =>
+                      setClassForm((prev) => ({
+                        ...prev,
+                        capacity: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="c-dur" className="form-label">
+                    Duration (min) *
+                  </label>
+                  <input
+                    id="c-dur"
+                    type="number"
+                    min={15}
+                    max={480}
+                    required
+                    className="input tabular"
+                    value={classForm.duration}
+                    onChange={(e) =>
+                      setClassForm((prev) => ({
+                        ...prev,
+                        duration: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+
+                <div className="form-field form-field-full">
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span className="form-label">
+                      Typical Weekly Schedule (Pacific Time)
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={addClassScheduleSlot}
+                    >
+                      + Add Time Slot
+                    </button>
+                  </div>
+                  {classForm.schedules.length === 0 ? (
+                    <p className="form-hint">
+                      Optional &amp; subject to change — leave blank for Flexible
+                      / Unscheduled classes. Updating a class&apos;s usual slot
+                      never alters past sessions.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="schedule-slot-list">
+                        {classForm.schedules.map((slot, index) => (
+                          <div key={index} className="schedule-slot-row">
+                            <label
+                              htmlFor={`c-slot-day-${index}`}
+                              className="sr-only"
+                            >
+                              Weekday for slot {index + 1}
+                            </label>
+                            <select
+                              id={`c-slot-day-${index}`}
+                              className="select"
+                              value={slot.dayOfWeek}
+                              onChange={(e) =>
+                                updateClassScheduleSlot(index, {
+                                  dayOfWeek: Number(e.target.value),
+                                })
+                              }
+                            >
+                              {WEEKDAYS.map((day) => (
+                                <option key={day.value} value={day.value}>
+                                  {day.label}
+                                </option>
+                              ))}
+                            </select>
+                            <label
+                              htmlFor={`c-slot-time-${index}`}
+                              className="sr-only"
+                            >
+                              Start time for slot {index + 1}
+                            </label>
+                            <input
+                              id={`c-slot-time-${index}`}
+                              type="time"
+                              step={60}
+                              required
+                              className="input tabular"
+                              value={slot.startTime}
+                              onChange={(e) =>
+                                updateClassScheduleSlot(index, {
+                                  startTime: e.target.value,
+                                })
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => removeClassScheduleSlot(index)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="form-hint">
+                        Subject to change — used for the recurring weekly
+                        calendar; past sessions stay unchanged.
+                      </p>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setClassModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={!dbReady || submitting}
+                >
+                  {submitting
+                    ? "Saving…"
+                    : classForm.id === null
+                      ? "Create Class"
+                      : "Save Changes"}
                 </button>
               </div>
             </form>

@@ -31,7 +31,12 @@ async function StudentDetailLoader({ idPromise }: { idPromise: Promise<{ id: str
     notFound();
   }
 
-  return <StudentDetailClient student={student} />;
+  return (
+    <StudentDetailClient
+      student={student}
+      renderedAt={new Date().toISOString()}
+    />
+  );
 }
 
 export default function StudentDetailPage({

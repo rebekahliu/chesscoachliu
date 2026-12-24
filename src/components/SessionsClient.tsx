@@ -166,7 +166,7 @@ export default function SessionsClient({
     e.preventDefault();
     setError(null);
     if (!classId) {
-      setError("Please select a class (create one on the Classes page first).");
+      setError("Please select a class (create one on the Calendar page first).");
       return;
     }
 
@@ -313,7 +313,7 @@ export default function SessionsClient({
               {classes.length === 0 && (
                 <span className="form-hint">
                   <Link
-                    href="/classes"
+                    href="/calendar#all-classes"
                     style={{ color: "var(--accent)", textDecoration: "underline" }}
                   >
                     Create a class first

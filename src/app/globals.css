@@ -126,6 +126,50 @@ code {
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.prod-db-banner {
+  background: var(--status-err);
+  color: #ffffff;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.16);
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.prod-db-banner-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 8px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  text-align: center;
+}
+
+.prod-db-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.prod-db-message {
+  font-weight: 500;
+}
+
+.prod-db-host {
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.22);
+  font-size: 0.76rem;
+}
+
 .nav-inner {
   max-width: 1200px;
   margin: 0 auto;
@@ -1212,6 +1256,74 @@ code {
   color: var(--ink-muted);
 }
 
+.rating-age-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.rating-age-tag::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--border-strong);
+}
+
+.rating-age-fresh::before {
+  background: var(--status-ok);
+}
+
+.rating-age-recent::before {
+  background: var(--border-strong);
+}
+
+.rating-age-older {
+  color: var(--status-warn);
+}
+
+.rating-age-older::before {
+  background: var(--status-warn);
+}
+
+.sync-status-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.sync-status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--border-strong);
+}
+
+.sync-status-dot-fresh {
+  background: var(--status-ok);
+}
+
+.sync-status-dot-recent {
+  background: var(--border-strong);
+}
+
+.sync-status-dot-older {
+  background: var(--status-warn);
+}
+
 .rating-profile-link {
   display: inline-flex;
   align-items: center;
@@ -1222,7 +1334,17 @@ code {
 
 .rating-profile-link:hover {
   color: var(--accent);
+  text-decoration: none;
+}
+
+.rating-profile-link:hover strong,
+.rating-profile-link-muted:hover span {
   text-decoration: underline;
+}
+
+.rating-profile-link .delta {
+  margin-left: 2px;
+  text-decoration: none;
 }
 
 .rating-profile-link-muted {
@@ -1781,10 +1903,137 @@ code {
 
 .cal-week-grid .week-event {
   z-index: 4;
+  overflow: visible;
 }
 
-.cal-week-grid .week-event:hover {
+.cal-week-grid .week-event:hover,
+.cal-week-grid .week-event:focus-within {
   z-index: 6;
+}
+
+.cal-event-content {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.cal-week-grid .cal-event-compact .cal-event-content {
+  justify-content: center;
+}
+
+.cal-week-grid .week-event:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.cal-event-action-btn {
+  position: absolute;
+  z-index: 2;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  line-height: 1;
+  transition: opacity 0.12s ease, background-color 0.12s ease,
+    color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.cal-event-action-x {
+  top: -7px;
+  left: -9px;
+  right: auto;
+  border-radius: 999px;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 2px 6px rgba(26, 29, 33, 0.18);
+}
+
+.cal-week-grid .week-event:hover .cal-event-action-x,
+.cal-week-grid .week-event:focus-within .cal-event-action-x {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.cal-event-action-x:hover:not(:disabled) {
+  background: var(--status-err-bg);
+  color: var(--status-err);
+  border-color: #e2a8a4;
+}
+
+.cal-event-action-x:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (hover: none) {
+  .cal-event-action-x {
+    opacity: 0.85;
+    pointer-events: auto;
+  }
+}
+
+.cal-event-action-check {
+  bottom: 4px;
+  right: 4px;
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--accent);
+  border: 1px solid rgba(31, 94, 67, 0.3);
+}
+
+.cal-event-action-check:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  box-shadow: 0 2px 6px rgba(31, 94, 67, 0.25);
+}
+
+.cal-week-grid .cal-event-has-log .week-event-title {
+  padding-right: 20px;
+}
+
+.cal-week-grid .cal-event-has-log .week-event-meta {
+  padding-right: 22px;
+}
+
+.cal-week-grid .cal-event-compact.cal-event-has-log .cal-event-inline {
+  padding-right: 18px;
+}
+
+.cal-week-grid .cal-event-compact .cal-event-action-btn {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+}
+
+.cal-week-grid .cal-event-compact .cal-event-action-btn svg {
+  width: 8px;
+  height: 8px;
+}
+
+.cal-week-grid .cal-event-compact .cal-event-action-x {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  top: -6px;
+  left: -8px;
+  right: auto;
+}
+
+.cal-week-grid .cal-event-compact .cal-event-action-check {
+  bottom: 1px;
+  right: 2px;
 }
 
 .cal-week-grid .week-time-col {
@@ -2047,5 +2296,9 @@ code {
 
   .form-grid-2 {
     grid-template-columns: 1fr;
+  }
+
+  .schedule-slot-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
   }
 }

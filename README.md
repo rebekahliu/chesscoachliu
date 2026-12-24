@@ -58,11 +58,28 @@ Open [http://localhost:3000](http://localhost:3000). The app builds and renders 
 
 *(An optional `docker-compose.yml` from the original starter remains in the repo if you ever want a local Postgres container, though Neon requires zero local Docker setup.)*
 
+### Running Locally Against the Production Database
+
+To occasionally run local dev against the live production database:
+
+1. Put your production pooled `DATABASE_URL` in `.env.prod.local` (already gitignored via `.env.*.local`), copied from your Neon dashboard (or Vercel → Storage → `neon-lime-ball` → Open in Neon → Connection string). Note that Vercel stores `DATABASE_URL` as a Production Secret, so `vercel env pull` will not return it.
+   - Keep it named **`.env.prod.local`** (not `.env.production.local`) so Next.js will not auto-load it during `next build` or `next start`.
+2. Start the dev server with the `--prod-db` flag (or the shortcut script):
+
+   ```bash
+   npm run dev:prod-db
+   # or choose any port:
+   npm run dev -- --prod-db -p 3001
+   ```
+
+   This uses a separate `.next-prod-db` build directory so it can run side-by-side with `npm run dev` on port `3000`. It prints a terminal warning with the target database hostname and displays a sticky red **PROD DB** warning banner in the UI so live writes are unmistakable. Normal `npm run dev` continues to use `.env.local` with no banner.
+
 ## Useful Scripts
 
 | Command | Purpose |
 | :--- | :--- |
-| `npm run dev` | Start Next.js development server |
+| `npm run dev` | Start Next.js development server (uses `.env.local`) |
+| `npm run dev -- --prod-db` / `npm run dev:prod-db` | Start dev server against `.env.prod.local` with a terminal warning and sticky UI banner |
 | `npm run build` | Production build |
 | `npm run typecheck` | Run `tsc --noEmit` |
 | `npm run lint` | Run ESLint |

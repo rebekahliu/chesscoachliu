@@ -102,13 +102,55 @@ function isIsoDate(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
-async function fetchJson(url: string, headers: HeadersInit): Promise<Response> {
-  return fetch(url, {
-    method: "GET",
-    headers,
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    cache: "no-store",
-  });
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function parseRetryAfterMs(headerValue: string | null): number | null {
+  if (!headerValue) return null;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds < 0) return null;
+    return Math.min(15_000, Math.max(500, seconds * 1000));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isNaN(dateMs)) return null;
+  const diffMs = dateMs - Date.now();
+  return Math.min(15_000, Math.max(500, diffMs));
+}
+
+async function fetchJsonWithRetry(
+  url: string,
+  headers: HeadersInit,
+  maxAttempts = 4
+): Promise<Response> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const res = await fetch(url, {
+      method: "GET",
+      headers,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      cache: "no-store",
+    });
+
+    if ((res.status === 429 || res.status === 503) && attempt < maxAttempts) {
+      const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
+      const delayMs =
+        retryAfterMs ??
+        Math.min(
+          12_000,
+          1000 * 2 ** (attempt - 1) + Math.floor(Math.random() * 400)
+        );
+      await res.body?.cancel().catch(() => {});
+      await sleep(delayMs);
+      continue;
+    }
+
+    return res;
+  }
+
+  throw new Error("Unexpected retry loop termination.");
 }
 
 function parseCurrentRating(payload: RawMemberResponse): ParsedUscfRating | null {
@@ -300,16 +342,26 @@ export async function fetchUscfPlayerRatings(
   const baseUrl = getApiBaseUrl();
   const apiKey = getApiKey();
   const headers = buildHeaders(apiKey);
+  const interCallDelayMs = apiKey ? 50 : 150;
 
   // Fetch current (live) member profile.
   let memberRes: Response;
   if (apiKey) {
-    memberRes = await fetchJson(`${baseUrl}/api/v2/members/${uscfId}`, headers);
+    memberRes = await fetchJsonWithRetry(
+      `${baseUrl}/api/v2/members/${uscfId}`,
+      headers
+    );
     if (memberRes.status === 404 || memberRes.status === 405) {
-      memberRes = await fetchJson(`${baseUrl}/api/v1/members/${uscfId}`, headers);
+      memberRes = await fetchJsonWithRetry(
+        `${baseUrl}/api/v1/members/${uscfId}`,
+        headers
+      );
     }
   } else {
-    memberRes = await fetchJson(`${baseUrl}/api/v1/members/${uscfId}`, headers);
+    memberRes = await fetchJsonWithRetry(
+      `${baseUrl}/api/v1/members/${uscfId}`,
+      headers
+    );
   }
 
   if (!memberRes.ok) {
@@ -321,7 +373,8 @@ export async function fetchUscfPlayerRatings(
   const current = parseCurrentRating(memberPayload);
 
   // Fetch monthly official rating supplements.
-  const supRes = await fetchJson(
+  await sleep(interCallDelayMs);
+  const supRes = await fetchJsonWithRetry(
     `${baseUrl}/api/v1/members/${uscfId}/rating-supplements?Offset=0&Size=3`,
     headers
   );
@@ -338,7 +391,8 @@ export async function fetchUscfPlayerRatings(
   );
 
   // Fetch monthly Top-100 player report rankings.
-  const reportsRes = await fetchJson(
+  await sleep(interCallDelayMs);
+  const reportsRes = await fetchJsonWithRetry(
     `${baseUrl}/api/v1/members/${uscfId}/top-player-reports?Offset=0&Size=25`,
     headers
   );
@@ -346,9 +400,10 @@ export async function fetchUscfPlayerRatings(
   if (reportsRes.status === 404) {
     standings = [];
   } else if (!reportsRes.ok) {
-    throw new Error(
-      `USCF top-player reports lookup failed for ${uscfId} (HTTP ${reportsRes.status}).`
+    console.warn(
+      `[uscf-sync] top-player-reports skipped for ${uscfId} (HTTP ${reportsRes.status})`
     );
+    standings = [];
   } else {
     const reportsPayload =
       (await reportsRes.json()) as RawTopPlayerReportsResponse;

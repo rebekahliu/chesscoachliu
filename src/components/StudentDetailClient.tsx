@@ -6,12 +6,15 @@ import { useState } from "react";
 import { getBalanceStatus } from "@/lib/billing";
 import {
   computeAge,
+  formatCompactRelativeAge,
   formatCurrency,
   formatDateOnly,
   formatDateTime,
   formatGenderLabel,
+  formatPacificDateTime,
   formatProvisionalTag,
   formatSupplementMonth,
+  getRatingRecencyTier,
   localDateTimeInputToIso,
   toLocalDateTimeInputValue,
 } from "@/lib/format";
@@ -58,11 +61,14 @@ function computeRatingDeltas(ratings: RatingDto[]): Map<number, number | null> {
 
 export default function StudentDetailClient({
   student,
+  renderedAt,
 }: {
   student: StudentDetailDto;
+  renderedAt: string;
 }) {
   const router = useRouter();
   const age = computeAge(student.birthday);
+  const nowMs = Date.parse(renderedAt);
 
   // Edit profile state
   const [editingProfile, setEditingProfile] = useState(false);
@@ -132,8 +138,9 @@ export default function StudentDetailClient({
       (a.supplementDate ?? "").localeCompare(b.supplementDate ?? "")
     );
   const upcomingUscfOfficial = upcomingOfficials[0] ?? null;
-  const latestChessCom =
-    student.ratings.find((r) => r.source === "chess.com")?.rating ?? null;
+  const latestChessComSnapshot =
+    student.ratings.find((r) => r.source === "chess.com") ?? null;
+  const latestChessCom = latestChessComSnapshot?.rating ?? null;
   const ratingDeltas = computeRatingDeltas(student.ratings);
 
   function openEditProfile() {
@@ -686,7 +693,14 @@ export default function StudentDetailClient({
               }}
             >
               <div className="chips tabular">
-                <span className="badge badge-green">
+                <span
+                  className="badge badge-green"
+                  title={
+                    latestUscfCurrent
+                      ? `Last changed: ${formatPacificDateTime(latestUscfCurrent.recordedAt)}`
+                      : undefined
+                  }
+                >
                   USCF Live:{" "}
                   {latestUscfCurrent
                     ? `${latestUscfCurrent.rating}${
@@ -703,7 +717,10 @@ export default function StudentDetailClient({
                     : "—"}
                 </span>
                 {latestUscfOfficial && (
-                  <span className="badge badge-brass">
+                  <span
+                    className="badge badge-brass"
+                    title={`Last changed: ${formatPacificDateTime(latestUscfOfficial.recordedAt)}`}
+                  >
                     Official: {latestUscfOfficial.rating}
                     {formatSupplementMonth(latestUscfOfficial.supplementDate)
                       ? ` · ${formatSupplementMonth(
@@ -713,7 +730,10 @@ export default function StudentDetailClient({
                   </span>
                 )}
                 {upcomingUscfOfficial && (
-                  <span className="badge badge-neutral">
+                  <span
+                    className="badge badge-neutral"
+                    title={`Last changed: ${formatPacificDateTime(upcomingUscfOfficial.recordedAt)}`}
+                  >
                     Upcoming: {upcomingUscfOfficial.rating}
                     {formatSupplementMonth(upcomingUscfOfficial.supplementDate)
                       ? ` · ${formatSupplementMonth(
@@ -722,7 +742,14 @@ export default function StudentDetailClient({
                       : ""}
                   </span>
                 )}
-                <span className="badge badge-info">
+                <span
+                  className="badge badge-info"
+                  title={
+                    latestChessComSnapshot
+                      ? `Last changed: ${formatPacificDateTime(latestChessComSnapshot.recordedAt)}`
+                      : undefined
+                  }
+                >
                   chess.com Rapid: {latestChessCom ?? "—"}
                 </span>
               </div>
@@ -768,7 +795,7 @@ export default function StudentDetailClient({
                 <thead>
                   <tr>
                     <th>Source</th>
-                    <th className="text-right">Rating</th>
+                    <th>Rating</th>
                     <th>Recorded</th>
                     <th />
                   </tr>
@@ -781,6 +808,14 @@ export default function StudentDetailClient({
                     );
                     const effMonth = formatSupplementMonth(r.supplementDate);
                     const delta = ratingDeltas.get(r.id) ?? null;
+                    const recencyAge = formatCompactRelativeAge(
+                      r.recordedAt,
+                      nowMs
+                    );
+                    const recencyTier = getRatingRecencyTier(
+                      r.recordedAt,
+                      nowMs
+                    );
                     return (
                       <tr key={r.id}>
                         <td>
@@ -796,7 +831,7 @@ export default function StudentDetailClient({
                             {r.source}
                           </span>
                         </td>
-                        <td className="text-right tabular">
+                        <td className="tabular">
                           <strong>{r.rating}</strong>
                           {provTag && (
                             <span className="rating-meta-tag">{provTag}</span>
@@ -819,7 +854,16 @@ export default function StudentDetailClient({
                           className="tabular sub-text"
                           style={{ display: "table-cell" }}
                         >
-                          <div>{formatDateTime(r.recordedAt)}</div>
+                          <div>
+                            {formatPacificDateTime(r.recordedAt)}
+                            {recencyAge && recencyTier && (
+                              <span
+                                className={`rating-age-tag rating-age-${recencyTier} tabular`}
+                              >
+                                {recencyAge}
+                              </span>
+                            )}
+                          </div>
                           {effMonth && (
                             <div style={{ fontSize: "0.88em" }}>
                               Effective {effMonth}
