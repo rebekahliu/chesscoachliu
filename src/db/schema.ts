@@ -107,14 +107,34 @@ export const payments = pgTable("payments", {
   note: text("note"),
 });
 
-export const sessions = pgTable("sessions", {
-  id: serial("id").primaryKey(),
-  classId: integer("class_id").references(() => classes.id, {
-    onDelete: "set null",
-  }),
-  datetime: timestamp("datetime", { withTimezone: true }).notNull(),
-  pricePerStudent: numeric("price_per_student", { precision: 10, scale: 2 }),
-});
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: serial("id").primaryKey(),
+    classId: integer("class_id").references(() => classes.id, {
+      onDelete: "set null",
+    }),
+    classScheduleId: integer("class_schedule_id").references(
+      () => classSchedules.id,
+      { onDelete: "set null" }
+    ),
+    scheduleOverrideId: integer("schedule_override_id").references(
+      () => scheduleOverrides.id,
+      { onDelete: "set null" }
+    ),
+    title: text("title"),
+    datetime: timestamp("datetime", { withTimezone: true }).notNull(),
+    duration: integer("duration"),
+    pricePerStudent: numeric("price_per_student", { precision: 10, scale: 2 }),
+  },
+  (table) => [
+    uniqueIndex("sessions_schedule_override_id_unique")
+      .on(table.scheduleOverrideId)
+      .where(sql`${table.scheduleOverrideId} IS NOT NULL`),
+    index("sessions_datetime_idx").on(table.datetime),
+    index("sessions_class_schedule_id_idx").on(table.classScheduleId),
+  ]
+);
 
 export const sessionStudents = pgTable(
   "session_students",

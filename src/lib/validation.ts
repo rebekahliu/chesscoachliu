@@ -195,6 +195,17 @@ const uniqueScheduleSlots = z
     });
   });
 
+const allowedDurationSchema = z
+  .number({ error: "Duration must be 30 or 60 minutes." })
+  .int("Duration must be 30 or 60 minutes.")
+  .refine((val) => val === 30 || val === 60, {
+    message: "Duration must be 30 or 60 minutes.",
+  });
+
+const nullableAllowedDurationSchema = allowedDurationSchema
+  .nullable()
+  .optional();
+
 export const classInputSchema = z.object({
   name: z
     .string({ error: "Class name is required." })
@@ -214,11 +225,7 @@ export const classInputSchema = z.object({
     .int("Capacity must be a whole number.")
     .min(1, "Capacity must be at least 1.")
     .max(500, "Capacity must be 500 or less."),
-  duration: z
-    .number({ error: "Duration must be a number." })
-    .int("Duration must be a whole number.")
-    .min(15, "Duration must be at least 15 minutes.")
-    .max(480, "Duration must be 480 minutes or less."),
+  duration: allowedDurationSchema,
   schedules: uniqueScheduleSlots.optional().default([]),
 });
 
@@ -248,15 +255,39 @@ const nullablePriceOverride = z
   .nullable()
   .optional();
 
-export const sessionInputSchema = z.object({
-  classId: z
-    .number({ error: "Class is required." })
-    .int()
-    .positive("Class is required."),
-  studentIds: uniquePositiveIntArray("Student ID").optional().default([]),
-  datetime: isoDateTimeString("Date and time"),
-  pricePerStudent: nullablePriceOverride,
-});
+export const sessionInputSchema = z
+  .object({
+    classId: z
+      .number({ error: "Class must be a number." })
+      .int()
+      .positive("Class must be positive.")
+      .nullable()
+      .optional(),
+    classScheduleId: z
+      .number({ error: "Schedule slot must be a number." })
+      .int()
+      .positive()
+      .nullable()
+      .optional(),
+    scheduleOverrideId: z
+      .number({ error: "Schedule override must be a number." })
+      .int()
+      .positive()
+      .nullable()
+      .optional(),
+    title: nullableTrimmedString(120, "Title"),
+    studentIds: uniquePositiveIntArray("Student ID").optional().default([]),
+    datetime: isoDateTimeString("Date and time"),
+    duration: nullableAllowedDurationSchema,
+    pricePerStudent: nullablePriceOverride,
+  })
+  .refine(
+    (data) =>
+      (typeof data.classId === "number" && data.classId > 0) ||
+      (typeof data.scheduleOverrideId === "number" &&
+        data.scheduleOverrideId > 0),
+    { message: "Select a class or calendar event to log." }
+  );
 
 export const sessionPatchSchema = z
   .object({
@@ -266,15 +297,19 @@ export const sessionPatchSchema = z
       .positive("Class must be positive.")
       .nullable()
       .optional(),
+    title: nullableTrimmedString(120, "Title"),
     studentIds: uniquePositiveIntArray("Student ID").optional(),
     datetime: isoDateTimeString("Date and time").optional(),
+    duration: nullableAllowedDurationSchema,
     pricePerStudent: nullablePriceOverride,
   })
   .refine(
     (data) =>
       data.classId !== undefined ||
+      data.title !== undefined ||
       data.studentIds !== undefined ||
       data.datetime !== undefined ||
+      data.duration !== undefined ||
       data.pricePerStudent !== undefined,
     { message: "Provide at least one field to update." }
   );
@@ -378,13 +413,7 @@ const scheduleOverrideRescheduleSchema = z.object({
   originalDate: requiredIsoDateSchema("Original date"),
   targetDate: requiredIsoDateSchema("New date"),
   targetStartTime: hhmmStartTimeSchema,
-  duration: z
-    .number({ error: "Duration must be a number." })
-    .int("Duration must be a whole number.")
-    .min(15, "Duration must be at least 15 minutes.")
-    .max(480, "Duration must be 480 minutes or less.")
-    .nullable()
-    .optional(),
+  duration: nullableAllowedDurationSchema,
   repeatWeeks: repeatWeeksSchema,
   note: nullableTrimmedString(300, "Note"),
 });
@@ -424,13 +453,7 @@ const scheduleOverrideIrregularSchema = z
       .default("online"),
     targetDate: requiredIsoDateSchema("Date"),
     targetStartTime: hhmmStartTimeSchema,
-    duration: z
-      .number({ error: "Duration must be a number." })
-      .int("Duration must be a whole number.")
-      .min(15, "Duration must be at least 15 minutes.")
-      .max(480, "Duration must be 480 minutes or less.")
-      .optional()
-      .default(60),
+    duration: allowedDurationSchema.optional().default(60),
     repeatWeeks: repeatWeeksSchema,
     note: nullableTrimmedString(300, "Note"),
   })
@@ -463,13 +486,7 @@ export const scheduleOverridePatchSchema = z
       .optional(),
     targetDate: requiredIsoDateSchema("Date").optional(),
     targetStartTime: hhmmStartTimeSchema.optional(),
-    duration: z
-      .number()
-      .int("Duration must be a whole number.")
-      .min(15, "Duration must be at least 15 minutes.")
-      .max(480, "Duration must be 480 minutes or less.")
-      .nullable()
-      .optional(),
+    duration: nullableAllowedDurationSchema,
     note: nullableTrimmedString(300, "Note"),
   })
   .refine(

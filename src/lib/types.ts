@@ -7,6 +7,23 @@ export type StudentGender = (typeof STUDENT_GENDERS)[number];
 export const CLASS_LOCATIONS = ["online", "in person"] as const;
 export type ClassLocation = (typeof CLASS_LOCATIONS)[number];
 
+export const ALLOWED_DURATIONS = [30, 60] as const;
+export type AllowedDuration = (typeof ALLOWED_DURATIONS)[number];
+
+export function snapToAllowedDuration(
+  minutes: number | null | undefined
+): AllowedDuration {
+  if (
+    minutes !== null &&
+    minutes !== undefined &&
+    Number.isFinite(minutes) &&
+    minutes <= 45
+  ) {
+    return 30;
+  }
+  return 60;
+}
+
 export const CLASS_TYPE_SUGGESTIONS = [
   "general",
   "endgame",
@@ -167,6 +184,11 @@ export interface SessionDto {
   classType: string | null;
   classLocation: ClassLocation | null;
   classDuration: number | null;
+  classScheduleId: number | null;
+  scheduleOverrideId: number | null;
+  title: string | null;
+  durationOverride: number | null;
+  effectiveDuration: number | null;
   studentIds: number[];
   students: RefItem[];
   datetime: string;
@@ -193,6 +215,8 @@ export interface StudentMonthSessionDto {
   className: string | null;
   classLocation: ClassLocation | null;
   classDuration: number | null;
+  effectiveDuration: number | null;
+  isCustomDuration: boolean;
   attendeeCount: number;
   rate: number;
   isCustomRate: boolean;
@@ -358,6 +382,21 @@ export interface TimeIntervalDto {
 
 export type CalendarEventSource = "permanent" | "rescheduled" | "irregular";
 
+export interface CalendarStudentOption extends RefItem {
+  classIds: number[];
+}
+
+export interface CalendarLoggedSessionDto {
+  id: number;
+  datetime: string;
+  durationOverride: number | null;
+  effectiveDuration: number | null;
+  studentIds: number[];
+  students: RefItem[];
+  pricePerStudentOverride: number | null;
+  effectiveRatePerStudent: number;
+}
+
 export interface CalendarEventDto {
   key: string;
   source: CalendarEventSource;
@@ -385,6 +424,7 @@ export interface CalendarEventDto {
   movedFromLabel: string | null;
   note: string | null;
   outsideAvailability: boolean;
+  loggedSession: CalendarLoggedSessionDto | null;
 }
 
 export interface CalendarGhostEventDto {
@@ -424,5 +464,6 @@ export interface WeekCalendarDto {
   rangeLabel: string;
   timezoneAbbr: string;
   todayDate: string;
+  nowMinutesFromMidnight: number;
   days: CalendarDayDto[];
 }

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, lte, or, sql } from "drizzle-orm";
 import { classifyDatabaseError, getDb, isDatabaseConfigured } from "@/db";
 import {
   availabilityOverrides,
@@ -19,22 +19,28 @@ import {
   computeMonthlyBookkeeping,
   fromCents,
   getCurrentYearMonthKey,
+  getEffectiveSessionDuration,
   getEffectiveSessionRate,
   isValidYearMonthKey,
   toCents,
 } from "./billing";
-import { resolveWeekCalendar } from "./calendar-engine";
+import {
+  resolveWeekCalendar,
+  type CalendarSessionMatchInput,
+} from "./calendar-engine";
 import { weekdayOrder } from "./format";
 import {
   addDaysToIsoDate,
+  getCurrentPacificTime,
   getPacificWeekStart,
-  getTodayPacificDate,
   isValidIsoDate,
+  pacificDateTimeToIso,
 } from "./pacific-time";
 import type {
   AvailabilityOverrideDto,
   AvailabilityOverrideKind,
   AvailabilityRuleDto,
+  CalendarStudentOption,
   ClassDto,
   ClassLocation,
   ClassScheduleDto,
@@ -688,13 +694,19 @@ export async function getStudentDetail(id: number): Promise<{
           .filter((x): x is RefItem => x !== null)
           .sort((a, b) => a.name.localeCompare(b.name));
 
+        const durationOverride = s.duration ?? null;
+        const effectiveDuration = getEffectiveSessionDuration(
+          durationOverride,
+          cls?.duration
+        );
         const priceOverride =
           s.pricePerStudent !== null && s.pricePerStudent !== undefined
             ? Number(s.pricePerStudent)
             : null;
         const effectiveRate = getEffectiveSessionRate(
           attendees.length,
-          priceOverride
+          priceOverride,
+          effectiveDuration
         );
         totalChargedCents += toCents(effectiveRate);
 
@@ -705,6 +717,11 @@ export async function getStudentDetail(id: number): Promise<{
           classType: cls?.type ?? null,
           classLocation: cls?.location ?? null,
           classDuration: cls?.duration ?? null,
+          classScheduleId: s.classScheduleId ?? null,
+          scheduleOverrideId: s.scheduleOverrideId ?? null,
+          title: s.title ?? null,
+          durationOverride,
+          effectiveDuration,
           studentIds: attendees.map((a) => a.id),
           students: attendees,
           datetime: s.datetime.toISOString(),
@@ -921,13 +938,19 @@ export async function getSessionsList(): Promise<{
         .filter((x): x is RefItem => x !== null)
         .sort((a, b) => a.name.localeCompare(b.name));
 
+      const durationOverride = s.duration ?? null;
+      const effectiveDuration = getEffectiveSessionDuration(
+        durationOverride,
+        cls?.duration
+      );
       const priceOverride =
         s.pricePerStudent !== null && s.pricePerStudent !== undefined
           ? Number(s.pricePerStudent)
           : null;
       const effectiveRate = getEffectiveSessionRate(
         attendees.length,
-        priceOverride
+        priceOverride,
+        effectiveDuration
       );
 
       return {
@@ -937,6 +960,11 @@ export async function getSessionsList(): Promise<{
         classType: cls?.type ?? null,
         classLocation: cls?.location ?? null,
         classDuration: cls?.duration ?? null,
+        classScheduleId: s.classScheduleId ?? null,
+        scheduleOverrideId: s.scheduleOverrideId ?? null,
+        title: s.title ?? null,
+        durationOverride,
+        effectiveDuration,
         studentIds: attendees.map((a) => a.id),
         students: attendees,
         datetime: s.datetime.toISOString(),
@@ -1130,7 +1158,9 @@ export async function getPaymentsBookkeeping(
       sessions: sessionRows.map((s) => ({
         id: s.id,
         classId: s.classId,
+        title: s.title ?? null,
         datetime: s.datetime,
+        duration: s.duration ?? null,
         pricePerStudent:
           s.pricePerStudent !== null && s.pricePerStudent !== undefined
             ? Number(s.pricePerStudent)
@@ -1237,10 +1267,12 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
   dbStatus: DatabaseStatus;
   calendar: WeekCalendarDto;
   classes: ClassDto[];
-  students: RefItem[];
+  students: CalendarStudentOption[];
   availabilityRules: AvailabilityRuleDto[];
 }> {
-  const todayDate = getTodayPacificDate();
+  const nowPacific = getCurrentPacificTime();
+  const todayDate = nowPacific.date;
+  const nowMinutesFromMidnight = nowPacific.minutesFromMidnight;
   const anchorDate = isValidIsoDate(weekParam) ? weekParam : todayDate;
   const weekStart = getPacificWeekStart(anchorDate);
   const weekEnd = addDaysToIsoDate(weekStart, 6);
@@ -1248,11 +1280,13 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
   const emptyCalendar = resolveWeekCalendar({
     weekStart,
     todayDate,
+    nowMinutesFromMidnight,
     classes: [],
     students: [],
     scheduleOverrides: [],
     availabilityRules: [],
     availabilityOverrides: [],
+    sessions: [],
   });
 
   if (!isDatabaseConfigured()) {
@@ -1267,11 +1301,17 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
 
   try {
     const db = getDb();
+    const weekStartUtc = new Date(pacificDateTimeToIso(weekStart, "00:00"));
+    const weekEndExclusiveUtc = new Date(
+      pacificDateTimeToIso(addDaysToIsoDate(weekEnd, 1), "00:00")
+    );
+
     const [
       classRows,
       scheduleRows,
       enrollmentRows,
-      sessionRows,
+      sessionCountRows,
+      weekSessionRows,
       studentRows,
       ruleRows,
       availOverrideRows,
@@ -1280,7 +1320,23 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
       db.select().from(classes).orderBy(classes.name, classes.id),
       db.select().from(classSchedules),
       db.select().from(studentClasses),
-      db.select({ id: sessions.id, classId: sessions.classId }).from(sessions),
+      db
+        .select({
+          classId: sessions.classId,
+          cnt: sql<number>`count(*)::int`,
+        })
+        .from(sessions)
+        .where(sql`${sessions.classId} IS NOT NULL`)
+        .groupBy(sessions.classId),
+      db
+        .select()
+        .from(sessions)
+        .where(
+          and(
+            gte(sessions.datetime, weekStartUtc),
+            lt(sessions.datetime, weekEndExclusiveUtc)
+          )
+        ),
       db
         .select({ id: students.id, name: students.name })
         .from(students)
@@ -1336,9 +1392,14 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
           .filter((sid): sid is string => Boolean(sid))
       )
     );
+    const schedOverrideIds = schedOverrideRows.map((o) => o.id);
 
     const seriesCounts = new Map<string, number>();
     const availabilitySeriesCounts = new Map<string, number>();
+    const sessionsById = new Map<number, (typeof weekSessionRows)[number]>();
+    for (const s of weekSessionRows) {
+      sessionsById.set(s.id, s);
+    }
 
     await Promise.all([
       schedSeriesIds.length > 0
@@ -1371,17 +1432,44 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
               }
             })
         : Promise.resolve(),
+      schedOverrideIds.length > 0
+        ? db
+            .select()
+            .from(sessions)
+            .where(inArray(sessions.scheduleOverrideId, schedOverrideIds))
+            .then((rows) => {
+              for (const s of rows) {
+                if (!sessionsById.has(s.id)) {
+                  sessionsById.set(s.id, s);
+                }
+              }
+            })
+        : Promise.resolve(),
     ]);
+
+    const mergedWeekSessions = Array.from(sessionsById.values());
+    const weekSessionIds = mergedWeekSessions.map((s) => s.id);
+    const weekSessionStudentRows =
+      weekSessionIds.length > 0
+        ? await db
+            .select()
+            .from(sessionStudents)
+            .where(inArray(sessionStudents.sessionId, weekSessionIds))
+        : [];
 
     const schedulesByClass = groupSchedulesByClass(scheduleRows);
     const enrollCount = new Map<number, number>();
+    const classIdsByStudent = new Map<number, number[]>();
     for (const e of enrollmentRows) {
       enrollCount.set(e.classId, (enrollCount.get(e.classId) ?? 0) + 1);
+      const list = classIdsByStudent.get(e.studentId) ?? [];
+      list.push(e.classId);
+      classIdsByStudent.set(e.studentId, list);
     }
     const sessCount = new Map<number, number>();
-    for (const s of sessionRows) {
-      if (s.classId !== null) {
-        sessCount.set(s.classId, (sessCount.get(s.classId) ?? 0) + 1);
+    for (const r of sessionCountRows) {
+      if (r.classId !== null) {
+        sessCount.set(r.classId, r.cnt);
       }
     }
 
@@ -1397,6 +1485,64 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
       sessionCount: sessCount.get(c.id) ?? 0,
       createdAt: c.createdAt.toISOString(),
     }));
+
+    const classById = new Map<number, ClassDto>();
+    for (const c of classDtos) {
+      classById.set(c.id, c);
+    }
+
+    const studentNameById = new Map<number, string>();
+    for (const st of studentRows) {
+      studentNameById.set(st.id, st.name);
+    }
+
+    const studentIdsBySession = new Map<number, number[]>();
+    for (const ss of weekSessionStudentRows) {
+      const list = studentIdsBySession.get(ss.sessionId) ?? [];
+      list.push(ss.studentId);
+      studentIdsBySession.set(ss.sessionId, list);
+    }
+
+    const weekSessionMatchInputs: CalendarSessionMatchInput[] =
+      mergedWeekSessions.map((s) => {
+        const cls = s.classId !== null ? classById.get(s.classId) : undefined;
+        const attendees: RefItem[] = (studentIdsBySession.get(s.id) ?? [])
+          .map((sid) => {
+            const name = studentNameById.get(sid);
+            return name ? { id: sid, name } : null;
+          })
+          .filter((x): x is RefItem => x !== null)
+          .sort((a, b) => a.name.localeCompare(b.name));
+
+        const durationOverride = s.duration ?? null;
+        const effectiveDuration = getEffectiveSessionDuration(
+          durationOverride,
+          cls?.duration
+        );
+        const priceOverride =
+          s.pricePerStudent !== null && s.pricePerStudent !== undefined
+            ? Number(s.pricePerStudent)
+            : null;
+        const effectiveRate = getEffectiveSessionRate(
+          attendees.length,
+          priceOverride,
+          effectiveDuration
+        );
+
+        return {
+          id: s.id,
+          classId: s.classId,
+          classScheduleId: s.classScheduleId ?? null,
+          scheduleOverrideId: s.scheduleOverrideId ?? null,
+          datetime: s.datetime.toISOString(),
+          durationOverride,
+          effectiveDuration,
+          studentIds: attendees.map((a) => a.id),
+          students: attendees,
+          pricePerStudentOverride: priceOverride,
+          effectiveRatePerStudent: effectiveRate,
+        };
+      });
 
     const scheduleOverrideDtos: ScheduleOverrideDto[] = schedOverrideRows.map(
       (o) => ({
@@ -1430,11 +1576,13 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
     const calendar = resolveWeekCalendar({
       weekStart,
       todayDate,
+      nowMinutesFromMidnight,
       classes: classDtos,
       students: studentRows,
       scheduleOverrides: scheduleOverrideDtos,
       availabilityRules: ruleRows,
       availabilityOverrides: availabilityOverrideDtos,
+      sessions: weekSessionMatchInputs,
       seriesCounts,
       availabilitySeriesCounts,
     });
@@ -1443,7 +1591,11 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
       dbStatus: { status: "connected", schemaReady: true },
       calendar,
       classes: classDtos,
-      students: studentRows,
+      students: studentRows.map((st) => ({
+        id: st.id,
+        name: st.name,
+        classIds: classIdsByStudent.get(st.id) ?? [],
+      })),
       availabilityRules: ruleRows,
     };
   } catch (err) {

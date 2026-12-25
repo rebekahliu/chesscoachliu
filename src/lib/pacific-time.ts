@@ -260,6 +260,39 @@ export function pacificDateTimeToLocalInput(
   return `${isoDate}T${hhmm}`;
 }
 
+export function isoToPacificParts(isoOrDate: string | Date): {
+  date: string;
+  hhmm: string;
+  minutesFromMidnight: number;
+} | null {
+  const dateObj =
+    typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
+  if (Number.isNaN(dateObj.getTime())) return null;
+  const parts = getCurrentPacificTime(dateObj);
+  return {
+    date: parts.date,
+    hhmm: parts.hhmm,
+    minutesFromMidnight: parts.minutesFromMidnight,
+  };
+}
+
+export function isoToPacificDateTimeInput(isoOrDate?: string | Date): string {
+  const parts = isoToPacificParts(isoOrDate ?? new Date());
+  if (!parts) return "";
+  return `${parts.date}T${parts.hhmm}`;
+}
+
+const LOCAL_INPUT_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})$/;
+
+export function pacificLocalInputToIso(value: string): string {
+  const trimmed = value.trim();
+  const match = trimmed.match(LOCAL_INPUT_RE);
+  if (match) {
+    return pacificDateTimeToIso(match[1], match[2]);
+  }
+  return new Date(trimmed).toISOString();
+}
+
 export function isoDateDiffDays(fromIso: string, toIso: string): number {
   const a = parseIsoDateParts(fromIso);
   const b = parseIsoDateParts(toIso);

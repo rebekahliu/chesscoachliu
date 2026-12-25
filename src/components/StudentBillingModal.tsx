@@ -401,9 +401,13 @@ export default function StudentBillingModal({
                         <td className="tabular">{formatDateTime(s.datetime)}</td>
                         <td>
                           <strong>{s.className ?? "Deleted class"}</strong>
-                          {s.classDuration && (
+                          {s.effectiveDuration && (
                             <span className="sub-text tabular">
-                              {s.classDuration} min
+                              {s.effectiveDuration} min
+                              {s.isCustomDuration &&
+                              s.effectiveDuration !== s.classDuration
+                                ? " (custom)"
+                                : ""}
                               {s.classLocation ? ` · ${s.classLocation}` : ""}
                             </span>
                           )}

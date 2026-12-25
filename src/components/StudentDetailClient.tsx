@@ -2,8 +2,15 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { getBalanceStatus } from "@/lib/billing";
+import { useMemo, useState } from "react";
+import {
+  formatShortYearMonthLabel,
+  formatYearMonthLabel,
+  getBalanceStatus,
+  getCurrentYearMonthKey,
+  shiftYearMonthKey,
+  toYearMonthKey,
+} from "@/lib/billing";
 import {
   computeAge,
   formatCompactRelativeAge,
@@ -113,6 +120,52 @@ export default function StudentDetailClient({
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const currentMonthKey = getCurrentYearMonthKey(new Date(renderedAt));
+  const [attendanceMode, setAttendanceMode] = useState<"month" | "all">(
+    "month"
+  );
+  const [selectedAttendanceMonth, setSelectedAttendanceMonth] =
+    useState<string>(currentMonthKey);
+
+  const {
+    maxAttendanceMonth,
+    visibleSessions,
+    earlierMonthWithSessions,
+  } = useMemo(() => {
+    const withMonth = student.sessions.map((sess) => ({
+      sess,
+      monthKey: toYearMonthKey(sess.datetime),
+    }));
+    let maxMonth = currentMonthKey;
+    for (const item of withMonth) {
+      if (item.monthKey > maxMonth) {
+        maxMonth = item.monthKey;
+      }
+    }
+    const visible =
+      attendanceMode === "all"
+        ? student.sessions
+        : withMonth
+            .filter((item) => item.monthKey === selectedAttendanceMonth)
+            .map((item) => item.sess);
+
+    let earlier: string | null = null;
+    for (const item of withMonth) {
+      if (
+        item.monthKey < selectedAttendanceMonth &&
+        (earlier === null || item.monthKey > earlier)
+      ) {
+        earlier = item.monthKey;
+      }
+    }
+
+    return {
+      maxAttendanceMonth: maxMonth,
+      visibleSessions: visible,
+      earlierMonthWithSessions: earlier,
+    };
+  }, [student.sessions, currentMonthKey, attendanceMode, selectedAttendanceMonth]);
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const latestUscfCurrent =
@@ -1106,19 +1159,152 @@ export default function StudentDetailClient({
             <div>
               <h2 className="card-title">Attendance History</h2>
               <p className="card-subtitle tabular">
-                {student.sessions.length} session
-                {student.sessions.length === 1 ? "" : "s"} attended
+                {attendanceMode === "all" ? (
+                  <>
+                    {student.sessions.length} session
+                    {student.sessions.length === 1 ? "" : "s"} attended
+                  </>
+                ) : (
+                  <>
+                    {visibleSessions.length} session
+                    {visibleSessions.length === 1 ? "" : "s"} in{" "}
+                    {formatShortYearMonthLabel(selectedAttendanceMonth)}
+                    {student.sessions.length > 0
+                      ? ` · ${student.sessions.length} total`
+                      : ""}
+                  </>
+                )}
               </p>
             </div>
-            <Link href="/sessions" className="btn btn-secondary btn-sm">
-              Log Session →
-            </Link>
+            {student.sessions.length > 0 && (
+              <div className="month-controls">
+                <div className="month-switcher" style={{ height: 32 }}>
+                  <button
+                    type="button"
+                    className="month-switcher-btn"
+                    style={{ width: 28 }}
+                    aria-label="Previous month"
+                    onClick={() => {
+                      if (attendanceMode === "all") {
+                        setSelectedAttendanceMonth(
+                          shiftYearMonthKey(currentMonthKey, -1)
+                        );
+                        setAttendanceMode("month");
+                      } else {
+                        setSelectedAttendanceMonth((m) =>
+                          shiftYearMonthKey(m, -1)
+                        );
+                      }
+                    }}
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    className={`month-switcher-label tabular${
+                      attendanceMode === "month"
+                        ? " month-switcher-label-active"
+                        : ""
+                    }`}
+                    aria-pressed={attendanceMode === "month"}
+                    onClick={() => setAttendanceMode("month")}
+                  >
+                    {formatShortYearMonthLabel(selectedAttendanceMonth)}
+                  </button>
+                  <button
+                    type="button"
+                    className="month-switcher-btn"
+                    style={{ width: 28 }}
+                    aria-label="Next month"
+                    disabled={
+                      attendanceMode === "month" &&
+                      selectedAttendanceMonth >= maxAttendanceMonth
+                    }
+                    onClick={() => {
+                      if (attendanceMode === "all") {
+                        setSelectedAttendanceMonth(currentMonthKey);
+                        setAttendanceMode("month");
+                      } else {
+                        setSelectedAttendanceMonth((m) =>
+                          shiftYearMonthKey(m, 1)
+                        );
+                      }
+                    }}
+                  >
+                    ›
+                  </button>
+                </div>
+                {attendanceMode === "month" &&
+                  selectedAttendanceMonth !== currentMonthKey && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() =>
+                        setSelectedAttendanceMonth(currentMonthKey)
+                      }
+                    >
+                      This Month
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  className={`filter-pill${
+                    attendanceMode === "all" ? " filter-pill-active" : ""
+                  }`}
+                  aria-pressed={attendanceMode === "all"}
+                  onClick={() =>
+                    setAttendanceMode((prev) =>
+                      prev === "all" ? "month" : "all"
+                    )
+                  }
+                >
+                  <span>Full History</span>
+                  <span className="filter-pill-count tabular">
+                    {student.sessions.length}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
           {student.sessions.length === 0 ? (
             <div className="empty-state">
               <p className="empty-state-desc" style={{ marginBottom: 0 }}>
                 No sessions logged for this student yet.
               </p>
+            </div>
+          ) : visibleSessions.length === 0 ? (
+            <div className="empty-state">
+              <p className="empty-state-desc">
+                No sessions logged in{" "}
+                {formatYearMonthLabel(selectedAttendanceMonth)}.
+              </p>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "center",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                {earlierMonthWithSessions && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      setSelectedAttendanceMonth(earlierMonthWithSessions)
+                    }
+                  >
+                    Jump to {formatShortYearMonthLabel(earlierMonthWithSessions)}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setAttendanceMode("all")}
+                >
+                  Show Full History ({student.sessions.length})
+                </button>
+              </div>
             </div>
           ) : (
             <div className="table-wrap">
@@ -1133,14 +1319,18 @@ export default function StudentDetailClient({
                   </tr>
                 </thead>
                 <tbody>
-                  {student.sessions.map((sess) => (
+                  {visibleSessions.map((sess) => (
                     <tr key={sess.id}>
                       <td className="tabular">{formatDateTime(sess.datetime)}</td>
                       <td>
-                        <strong>{sess.className ?? "Deleted class"}</strong>
-                        {sess.classType && (
+                        <strong>
+                          {sess.className ?? sess.title ?? "Deleted class"}
+                        </strong>
+                        {sess.classType ? (
                           <span className="sub-text">{sess.classType}</span>
-                        )}
+                        ) : sess.classId === null && sess.title ? (
+                          <span className="sub-text">irregular</span>
+                        ) : null}
                       </td>
                       <td>
                         {sess.classLocation ? (
@@ -1175,7 +1365,18 @@ export default function StudentDetailClient({
                         </span>
                       </td>
                       <td className="text-right tabular">
-                        {sess.classDuration ? `${sess.classDuration} min` : "—"}
+                        {sess.effectiveDuration
+                          ? `${sess.effectiveDuration} min`
+                          : "—"}
+                        {sess.durationOverride !== null &&
+                          sess.durationOverride !== sess.classDuration && (
+                            <span
+                              className="badge badge-brass badge-compact"
+                              style={{ marginLeft: 5 }}
+                            >
+                              custom
+                            </span>
+                          )}
                       </td>
                     </tr>
                   ))}

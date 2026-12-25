@@ -102,7 +102,7 @@ async function main() {
             type: "tactics",
             location: "in person",
             capacity: 12,
-            duration: 90,
+            duration: 60,
           },
           {
             name: "Endgame Mastery Seminar",
@@ -116,14 +116,14 @@ async function main() {
             type: "middlegame",
             location: "in person",
             capacity: 10,
-            duration: 90,
+            duration: 60,
           },
           {
             name: "Private Coaching (1-on-1)",
             type: "private",
             location: "online",
             capacity: 1,
-            duration: 60,
+            duration: 30,
           },
         ])
         .returning({ id: schema.classes.id, name: schema.classes.name });

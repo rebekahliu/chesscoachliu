@@ -1,13 +1,16 @@
 "use client";
 
-import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DbBanner from "@/components/DbBanner";
+import { getEffectiveSessionRate, getTieredSessionRate } from "@/lib/billing";
 import {
+  formatCurrency,
   formatDurationShort,
   formatScheduleSlot,
   formatTime12h,
   formatTimeRange,
+  minutesToHHMM,
+  timeToMinutes,
 } from "@/lib/format";
 import {
   addDaysToIsoDate,
@@ -15,21 +18,23 @@ import {
   formatIsoDateWithWeekday,
   getCurrentPacificTime,
   getPacificWeekStart,
-  pacificDateTimeToLocalInput,
+  pacificDateTimeToIso,
 } from "@/lib/pacific-time";
 import {
+  ALLOWED_DURATIONS,
   CLASS_LOCATIONS,
   CLASS_TYPE_SUGGESTIONS,
   WEEKDAYS,
+  snapToAllowedDuration,
+  type AllowedDuration,
   type AvailabilityOverrideDto,
   type AvailabilityOverrideKind,
   type AvailabilityRuleDto,
   type CalendarEventDto,
-  type CalendarGhostEventDto,
+  type CalendarStudentOption,
   type ClassDto,
   type ClassLocation,
   type DatabaseStatus,
-  type RefItem,
   type TimeIntervalDto,
   type WeekCalendarDto,
 } from "@/lib/types";
@@ -38,13 +43,47 @@ interface Props {
   dbStatus: DatabaseStatus;
   initialCalendar: WeekCalendarDto;
   classes: ClassDto[];
-  students: RefItem[];
+  students: CalendarStudentOption[];
   initialAvailabilityRules: AvailabilityRuleDto[];
 }
 
 interface PositionedCalendarEvent extends CalendarEventDto {
   colIndex: number;
   colCount: number;
+}
+
+interface EventResizeState {
+  ev: CalendarEventDto;
+  startY: number;
+  initialDuration: number;
+  previewDuration: AllowedDuration;
+}
+
+interface EventDragState {
+  ev: CalendarEventDto;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  grabOffsetY: number;
+  activated: boolean;
+  previewDate: string;
+  previewStartMin: number;
+  previewStartTime: string;
+}
+
+interface SavingMoveState {
+  key: string;
+  date: string;
+  startMin: number;
+  startTime: string;
+}
+
+interface ToastState {
+  id: number;
+  message: string;
+  undoLabel?: string;
+  onUndo?: () => Promise<void> | void;
+  durationMs: number;
 }
 
 interface RuleDraft {
@@ -81,6 +120,8 @@ const EMPTY_CLASS_FORM: ClassFormState = {
 const HOUR_HEIGHT = 64;
 const DEFAULT_MIN_HOUR = 9;
 const DEFAULT_MAX_HOUR = 23;
+const DRAG_SNAP_MINUTES = 15;
+const DRAG_THRESHOLD_PX = 5;
 
 function formatHourLabel(hour24: number): string {
   if (hour24 === 0 || hour24 === 24) return "12 AM";
@@ -177,11 +218,39 @@ function layoutDayEvents(
   return positioned;
 }
 
-function getLogSessionHref(ev: CalendarEventDto): string | null {
-  if (!ev.classId) return null;
-  return `/sessions?classId=${ev.classId}&datetime=${encodeURIComponent(
-    pacificDateTimeToLocalInput(ev.date, ev.startTime)
-  )}`;
+type CalendarEventVisualState =
+  | "future-available"
+  | "future-full"
+  | "past-logged"
+  | "past-unlogged";
+
+function getEventVisualState(
+  ev: CalendarEventDto,
+  nowDate: string,
+  nowMin: number
+): CalendarEventVisualState {
+  if (ev.loggedSession !== null) return "past-logged";
+  const isPast =
+    ev.date < nowDate || (ev.date === nowDate && ev.endMin <= nowMin);
+  if (isPast) return "past-unlogged";
+  const isFull =
+    ev.capacity !== null && ev.enrolledCount !== null
+      ? ev.enrolledCount >= ev.capacity
+      : true;
+  return isFull ? "future-full" : "future-available";
+}
+
+function getEventStateClass(state: CalendarEventVisualState): string {
+  switch (state) {
+    case "future-available":
+      return "week-event-future-available";
+    case "future-full":
+      return "week-event-future-full";
+    case "past-logged":
+      return "week-event-past-logged";
+    case "past-unlogged":
+      return "week-event-past-unlogged";
+  }
 }
 
 export default function CalendarClient({
@@ -195,29 +264,35 @@ export default function CalendarClient({
 
   const [calendar, setCalendar] = useState<WeekCalendarDto>(initialCalendar);
   const [classes, setClasses] = useState<ClassDto[]>(initialClasses);
-  const [students, setStudents] = useState<RefItem[]>(initialStudents);
+  const [students, setStudents] =
+    useState<CalendarStudentOption[]>(initialStudents);
   const [availabilityRules, setAvailabilityRules] = useState<
     AvailabilityRuleDto[]
   >(initialAvailabilityRules);
 
   const [loadingWeek, setLoadingWeek] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const loadWeekSeqRef = useRef(0);
 
   const [showAvailable, setShowAvailable] = useState(true);
-  const [showGhosts, setShowGhosts] = useState(true);
   const [typeFilter, setTypeFilter] = useState("all");
 
   const [nowPacific, setNowPacific] = useState<{
     date: string;
     minutesFromMidnight: number;
     hhmm: string;
-  } | null>(null);
+  }>(() => ({
+    date: initialCalendar.todayDate,
+    minutesFromMidnight: initialCalendar.nowMinutesFromMidnight,
+    hhmm: minutesToHHMM(initialCalendar.nowMinutesFromMidnight),
+  }));
 
   useEffect(() => {
-    const tick = () => setNowPacific(getCurrentPacificTime());
-    tick();
-    const id = window.setInterval(tick, 30_000);
+    const id = window.setInterval(() => {
+      setNowPacific(getCurrentPacificTime());
+    }, 30_000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -225,8 +300,6 @@ export default function CalendarClient({
   const [selectedEvent, setSelectedEvent] = useState<CalendarEventDto | null>(
     null
   );
-  const [selectedGhost, setSelectedGhost] =
-    useState<CalendarGhostEventDto | null>(null);
   const [eventMode, setEventMode] = useState<"details" | "move" | "cancel">(
     "details"
   );
@@ -240,6 +313,7 @@ export default function CalendarClient({
   const [slotAction, setSlotAction] = useState<{
     date: string;
     slot: TimeIntervalDto;
+    clickedStartTime: string;
   } | null>(null);
 
   // Irregular class modal state
@@ -279,18 +353,105 @@ export default function CalendarClient({
   const [classModalError, setClassModalError] = useState<string | null>(null);
   const [deletingClassId, setDeletingClassId] = useState<number | null>(null);
 
+  // Inline log / edit session modal state
+  const [logModalEvent, setLogModalEvent] = useState<CalendarEventDto | null>(
+    null
+  );
+  const [logDuration, setLogDuration] = useState<AllowedDuration>(60);
+  const [logStudentIds, setLogStudentIds] = useState<number[]>([]);
+  const [logPriceOverride, setLogPriceOverride] = useState("");
+  const [logModalError, setLogModalError] = useState<string | null>(null);
+  const [deletingLogSession, setDeletingLogSession] = useState(false);
+
   const [submitting, setSubmitting] = useState(false);
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === message ? null : prev));
-    }, 2800);
+  // Bottom-edge drag-to-resize state (snaps strictly to 30 or 60 min)
+  const [resizeState, setResizeState] = useState<EventResizeState | null>(null);
+  const [savingResize, setSavingResize] = useState<{
+    key: string;
+    duration: AllowedDuration;
+  } | null>(null);
+  const resizeStateRef = useRef<EventResizeState | null>(null);
+
+  // Drag-and-drop single-session rescheduling state (15-min snap)
+  const [dragState, setDragState] = useState<EventDragState | null>(null);
+  const [savingMove, setSavingMove] = useState<SavingMoveState | null>(null);
+  const dragStateRef = useRef<EventDragState | null>(null);
+  const dayColRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const calendarDaysRef = useRef(calendar.days);
+  const gridHoursRef = useRef({
+    minHour: DEFAULT_MIN_HOUR,
+    maxHour: DEFAULT_MAX_HOUR,
+  });
+
+  const suppressEventClickRef = useRef(false);
+
+  useEffect(() => {
+    calendarDaysRef.current = calendar.days;
+  }, [calendar.days]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
+
+  const showToast = useCallback(
+    (
+      message: string,
+      options?: {
+        undoLabel?: string;
+        onUndo?: () => Promise<void> | void;
+        durationMs?: number;
+      }
+    ) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      const id = Date.now() + Math.random();
+      const durationMs =
+        options?.durationMs ?? (options?.onUndo ? 10_000 : 2800);
+      setToast({
+        id,
+        message,
+        undoLabel: options?.undoLabel,
+        onUndo: options?.onUndo,
+        durationMs,
+      });
+    },
+    []
+  );
+
+  // Auto-dismiss toast only once background week refreshes finish so Undo
+  // never expires while the calendar is still reloading.
+  useEffect(() => {
+    if (!toast || loadingWeek) {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      return;
+    }
+    const toastId = toast.id;
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((prev) => (prev?.id === toastId ? null : prev));
+      toastTimerRef.current = null;
+    }, toast.durationMs);
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, [toast, loadingWeek]);
 
   const loadWeek = useCallback(
     async (targetDateOrWeek: string, updateUrl = true) => {
       const normalized = getPacificWeekStart(targetDateOrWeek);
+      const seq = ++loadWeekSeqRef.current;
       setLoadingWeek(true);
       setError(null);
       try {
@@ -298,6 +459,7 @@ export default function CalendarClient({
           cache: "no-store",
         });
         const data = await res.json().catch(() => ({}));
+        if (seq !== loadWeekSeqRef.current) return;
         if (!res.ok) {
           setError(data.error ?? "Failed to load calendar week.");
           return;
@@ -312,9 +474,12 @@ export default function CalendarClient({
           window.history.replaceState({}, "", url.toString());
         }
       } catch {
+        if (seq !== loadWeekSeqRef.current) return;
         setError("Network error while loading calendar.");
       } finally {
-        setLoadingWeek(false);
+        if (seq === loadWeekSeqRef.current) {
+          setLoadingWeek(false);
+        }
       }
     },
     []
@@ -330,15 +495,36 @@ export default function CalendarClient({
     maxHour,
     positionedByDate,
     totalEvents,
+    loggedCount,
+    unloggedPastCount,
     totalAvailableMinutes,
     weekExceptions,
   } = useMemo(() => {
     let earliest = DEFAULT_MIN_HOUR * 60;
     let latest = DEFAULT_MAX_HOUR * 60;
     let eventCount = 0;
+    let logged = 0;
+    let unloggedPast = 0;
     let availMins = 0;
     const exceptions: AvailabilityOverrideDto[] = [];
     const byDate = new Map<string, PositionedCalendarEvent[]>();
+
+    let savingMovedEvent: CalendarEventDto | null = null;
+    if (savingMove) {
+      for (const day of calendar.days) {
+        const found = day.events.find((ev) => ev.key === savingMove.key);
+        if (found) {
+          savingMovedEvent = {
+            ...found,
+            date: savingMove.date,
+            startTime: savingMove.startTime,
+            startMin: savingMove.startMin,
+            endMin: Math.min(1440, savingMove.startMin + found.duration),
+          };
+          break;
+        }
+      }
+    }
 
     for (const day of calendar.days) {
       for (const iv of day.effectiveAvailability) {
@@ -352,15 +538,34 @@ export default function CalendarClient({
         exceptions.push(ex);
       }
 
-      const filteredEvents = day.events.filter((ev) => {
+      const dayEventsProjected = savingMove
+        ? [
+            ...day.events.filter((ev) => ev.key !== savingMove.key),
+            ...(savingMovedEvent && savingMove.date === day.date
+              ? [savingMovedEvent]
+              : []),
+          ]
+        : day.events;
+
+      const filteredEvents = dayEventsProjected.filter((ev) => {
         if (typeFilter === "all") return true;
         if (typeFilter === "irregular") return ev.source === "irregular";
         return ev.classType?.toLowerCase() === typeFilter;
       });
 
-      for (const ev of day.events) {
+      for (const ev of dayEventsProjected) {
         earliest = Math.min(earliest, ev.startMin);
         latest = Math.max(latest, ev.endMin);
+      }
+
+      for (const ev of filteredEvents) {
+        const state = getEventVisualState(
+          ev,
+          nowPacific.date,
+          nowPacific.minutesFromMidnight
+        );
+        if (state === "past-logged") logged += 1;
+        else if (state === "past-unlogged") unloggedPast += 1;
       }
 
       eventCount += filteredEvents.length;
@@ -375,10 +580,22 @@ export default function CalendarClient({
       maxHour: Math.max(DEFAULT_MAX_HOUR, computedMaxHour),
       positionedByDate: byDate,
       totalEvents: eventCount,
+      loggedCount: logged,
+      unloggedPastCount: unloggedPast,
       totalAvailableMinutes: availMins,
       weekExceptions: exceptions,
     };
-  }, [calendar.days, typeFilter]);
+  }, [
+    calendar.days,
+    typeFilter,
+    nowPacific.date,
+    nowPacific.minutesFromMidnight,
+    savingMove,
+  ]);
+
+  useEffect(() => {
+    gridHoursRef.current = { minHour, maxHour };
+  }, [minHour, maxHour]);
 
   const hours = useMemo(() => {
     const list: number[] = [];
@@ -390,36 +607,242 @@ export default function CalendarClient({
 
   const gridHeight = hours.length * HOUR_HEIGHT;
 
-  const isNowInWeek =
-    nowPacific !== null &&
-    calendar.days.some((d) => d.date === nowPacific.date);
+  const isNowInWeek = calendar.days.some((d) => d.date === nowPacific.date);
   const isNowInTimeRange =
-    nowPacific !== null &&
     nowPacific.minutesFromMidnight >= minHour * 60 &&
     nowPacific.minutesFromMidnight <= maxHour * 60;
   const nowTopPx =
-    nowPacific !== null
-      ? ((nowPacific.minutesFromMidnight - minHour * 60) / 60) * HOUR_HEIGHT
-      : 0;
+    ((nowPacific.minutesFromMidnight - minHour * 60) / 60) * HOUR_HEIGHT;
 
   // Handlers: open modals
   function openEventModal(ev: CalendarEventDto) {
     setError(null);
-    setSelectedGhost(null);
+    setLogModalEvent(null);
     setSelectedEvent(ev);
     setEventMode("details");
     setMoveDate(ev.date);
     setMoveTime(ev.startTime);
-    setMoveDuration(String(ev.duration));
+    setMoveDuration(String(snapToAllowedDuration(ev.duration)));
     setMoveRepeatWeeks("1");
     setMoveNote(ev.note ?? "");
   }
 
-  function openGhostModal(ghost: CalendarGhostEventDto) {
+  function openLogSessionModal(ev: CalendarEventDto) {
     setError(null);
+    setLogModalError(null);
+    setSlotAction(null);
     setSelectedEvent(null);
-    setSelectedGhost(ghost);
+    setLogModalEvent(ev);
+    if (ev.loggedSession) {
+      setLogDuration(
+        snapToAllowedDuration(ev.loggedSession.effectiveDuration ?? ev.duration)
+      );
+      setLogStudentIds([...ev.loggedSession.studentIds]);
+      setLogPriceOverride(
+        ev.loggedSession.pricePerStudentOverride !== null
+          ? ev.loggedSession.pricePerStudentOverride.toFixed(2)
+          : ""
+      );
+    } else {
+      setLogDuration(snapToAllowedDuration(ev.duration));
+      if (ev.classId !== null) {
+        setLogStudentIds(
+          students
+            .filter((s) => s.classIds.includes(ev.classId!))
+            .map((s) => s.id)
+        );
+      } else if (ev.studentId !== null) {
+        setLogStudentIds([ev.studentId]);
+      } else {
+        setLogStudentIds([]);
+      }
+      setLogPriceOverride("");
+    }
   }
+
+  function toggleLogStudent(studentId: number) {
+    setLogStudentIds((prev) =>
+      prev.includes(studentId)
+        ? prev.filter((id) => id !== studentId)
+        : [...prev, studentId]
+    );
+  }
+
+  function selectEnrolledForLogEvent() {
+    if (!logModalEvent) return;
+    if (logModalEvent.classId !== null) {
+      setLogStudentIds(
+        students
+          .filter((s) => s.classIds.includes(logModalEvent.classId!))
+          .map((s) => s.id)
+      );
+    } else if (logModalEvent.studentId !== null) {
+      setLogStudentIds([logModalEvent.studentId]);
+    }
+  }
+
+  async function handleSubmitLogSession(e: React.FormEvent) {
+    e.preventDefault();
+    if (!logModalEvent) return;
+    setLogModalError(null);
+
+    const trimmed = logPriceOverride.trim();
+    if (
+      trimmed !== "" &&
+      (!Number.isFinite(Number(trimmed)) || Number(trimmed) < 0)
+    ) {
+      setLogModalError(
+        "Rate override must be 0 or greater, or left blank for auto pricing."
+      );
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const isoDatetime = pacificDateTimeToIso(
+        logModalEvent.date,
+        logModalEvent.startTime
+      );
+      const matchedClass =
+        logModalEvent.classId !== null
+          ? classes.find((c) => c.id === logModalEvent.classId)
+          : undefined;
+      const durationPayload =
+        matchedClass && logDuration === matchedClass.duration
+          ? null
+          : logDuration;
+      const pricePayload = trimmed === "" ? null : Number(trimmed);
+
+      const isEditing = logModalEvent.loggedSession !== null;
+      const url = isEditing
+        ? `/api/sessions/${logModalEvent.loggedSession!.id}`
+        : "/api/sessions";
+      const method = isEditing ? "PATCH" : "POST";
+      const payload = isEditing
+        ? {
+            studentIds: logStudentIds,
+            datetime: isoDatetime,
+            duration: durationPayload,
+            pricePerStudent: pricePayload,
+          }
+        : {
+            classId: logModalEvent.classId,
+            classScheduleId: logModalEvent.classScheduleId,
+            scheduleOverrideId: logModalEvent.overrideId,
+            title: logModalEvent.classId === null ? logModalEvent.title : null,
+            studentIds: logStudentIds,
+            datetime: isoDatetime,
+            duration: durationPayload,
+            pricePerStudent: pricePayload,
+          };
+
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setLogModalError(data.error ?? "Failed to save session.");
+        return;
+      }
+
+      const savedTitle = logModalEvent.title;
+      const savedDateLabel = formatIsoDateShort(logModalEvent.date);
+      setLogModalEvent(null);
+      showToast(
+        isEditing
+          ? `Updated logged session for ${savedTitle} (${savedDateLabel})`
+          : `Logged ${savedTitle} (${savedDateLabel}, ${logStudentIds.length} attended)`
+      );
+      await refreshCurrentWeek();
+    } catch {
+      setLogModalError("Network error while saving session.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleDeleteLoggedSession(ev: CalendarEventDto) {
+    if (!ev.loggedSession) return;
+    const confirmed = window.confirm(
+      `Remove this logged session for ${ev.title} (${formatIsoDateWithWeekday(
+        ev.date
+      )})? Attendance and billing for this occurrence will be removed.`
+    );
+    if (!confirmed) return;
+
+    setDeletingLogSession(true);
+    setError(null);
+    setLogModalError(null);
+    try {
+      const res = await fetch(`/api/sessions/${ev.loggedSession.id}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data.error ?? "Failed to remove logged session.";
+        if (logModalEvent) setLogModalError(msg);
+        else setError(msg);
+        return;
+      }
+      setLogModalEvent(null);
+      setSelectedEvent(null);
+      showToast(`Unlogged ${ev.title} (${formatIsoDateShort(ev.date)})`);
+      await refreshCurrentWeek();
+    } catch {
+      const msg = "Network error while removing logged session.";
+      if (logModalEvent) setLogModalError(msg);
+      else setError(msg);
+    } finally {
+      setDeletingLogSession(false);
+    }
+  }
+
+  const orderedLogStudents = useMemo(() => {
+    if (!logModalEvent) return [];
+    const linkedSet = new Set<number>();
+    for (const s of students) {
+      if (
+        (logModalEvent.classId !== null &&
+          s.classIds.includes(logModalEvent.classId)) ||
+        (logModalEvent.studentId !== null && s.id === logModalEvent.studentId)
+      ) {
+        linkedSet.add(s.id);
+      }
+    }
+    return [...students].sort((a, b) => {
+      const aLinked = linkedSet.has(a.id) ? 0 : 1;
+      const bLinked = linkedSet.has(b.id) ? 0 : 1;
+      if (aLinked !== bLinked) return aLinked - bLinked;
+      return a.name.localeCompare(b.name);
+    });
+  }, [logModalEvent, students]);
+
+  const logTrimmedOverride = logPriceOverride.trim();
+  const logParsedOverride =
+    logTrimmedOverride === "" ? null : Number(logTrimmedOverride);
+  const logValidOverride =
+    logParsedOverride !== null &&
+    Number.isFinite(logParsedOverride) &&
+    logParsedOverride >= 0
+      ? logParsedOverride
+      : null;
+  const logAutoRate = getTieredSessionRate(logStudentIds.length, logDuration);
+  const logPreviewRate = getEffectiveSessionRate(
+    logStudentIds.length,
+    logValidOverride,
+    logDuration
+  );
+
+  useEffect(() => {
+    if (!logModalEvent) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setLogModalEvent(null);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [logModalEvent]);
 
   function openIrregularModal(defaults?: {
     date?: string;
@@ -430,7 +853,6 @@ export default function CalendarClient({
     setError(null);
     setSlotAction(null);
     setSelectedEvent(null);
-    setSelectedGhost(null);
 
     if (defaults?.ev) {
       const ev = defaults.ev;
@@ -442,7 +864,7 @@ export default function CalendarClient({
       setIrregLocation(ev.location);
       setIrregDate(ev.date);
       setIrregStartTime(ev.startTime);
-      setIrregDuration(String(ev.duration));
+      setIrregDuration(String(snapToAllowedDuration(ev.duration)));
       setIrregRepeatWeeks("1");
       setIrregNote(ev.note ?? "");
     } else {
@@ -454,9 +876,7 @@ export default function CalendarClient({
       setIrregLocation("online");
       setIrregDate(defaults?.date ?? calendar.todayDate);
       setIrregStartTime(defaults?.startTime ?? "16:00");
-      setIrregDuration(
-        String(Math.min(60, Math.max(15, defaults?.duration ?? 60)))
-      );
+      setIrregDuration(String(snapToAllowedDuration(defaults?.duration ?? 60)));
       setIrregRepeatWeeks("1");
       setIrregNote("");
     }
@@ -496,7 +916,6 @@ export default function CalendarClient({
     setError(null);
     setClassModalError(null);
     setSelectedEvent(null);
-    setSelectedGhost(null);
     setSlotAction(null);
     if (cls) {
       setClassForm({
@@ -505,7 +924,7 @@ export default function CalendarClient({
         type: cls.type,
         location: cls.location,
         capacity: String(cls.capacity),
-        duration: String(cls.duration),
+        duration: String(snapToAllowedDuration(cls.duration)),
         schedules: cls.schedules.map((s) => ({
           dayOfWeek: s.dayOfWeek,
           startTime: s.startTime,
@@ -671,11 +1090,29 @@ export default function CalendarClient({
         setError(data.error ?? "Failed to cancel class occurrence.");
         return;
       }
+      const cancelledTitle = selectedEvent.title;
+      const cancelledOrigDate = selectedEvent.originalDate;
+      const createdId: number | undefined = data.overrides?.[0]?.id;
+      const undoScope: "single" | "series" = wks > 1 ? "series" : "single";
       setSelectedEvent(null);
+      setSubmitting(false);
       showToast(
         wks > 1
-          ? `Cancelled ${selectedEvent.title} for ${wks} weeks`
-          : `Cancelled ${selectedEvent.title} for ${formatIsoDateShort(selectedEvent.originalDate)}`
+          ? `Cancelled ${cancelledTitle} for ${wks} weeks`
+          : `Cancelled ${cancelledTitle} for ${formatIsoDateShort(cancelledOrigDate)}`,
+        typeof createdId === "number"
+          ? {
+              undoLabel: "Undo",
+              onUndo: () =>
+                handleDeleteScheduleOverride(
+                  createdId,
+                  undoScope,
+                  wks > 1
+                    ? `Restored ${cancelledTitle} (${wks} weeks)`
+                    : `Restored ${cancelledTitle} for ${formatIsoDateShort(cancelledOrigDate)}`
+                ),
+            }
+          : undefined
       );
       await refreshCurrentWeek();
     } catch {
@@ -703,7 +1140,6 @@ export default function CalendarClient({
         return;
       }
       setSelectedEvent(null);
-      setSelectedGhost(null);
       showToast(successMsg);
       await refreshCurrentWeek();
     } catch {
@@ -729,7 +1165,45 @@ export default function CalendarClient({
           setError(data.error ?? "Failed to delete irregular class.");
           return;
         }
-        showToast(`Deleted ${ev.title}`);
+        const restorePayload = {
+          kind: "irregular" as const,
+          classId: ev.classId,
+          studentId: ev.studentId,
+          title: ev.title,
+          location: ev.location,
+          targetDate: ev.date,
+          targetStartTime: ev.startTime,
+          duration: snapToAllowedDuration(ev.duration),
+          repeatWeeks: 1,
+          note: ev.note,
+        };
+        setSubmitting(false);
+        showToast(`Deleted ${ev.title}`, {
+          undoLabel: "Undo",
+          onUndo: async () => {
+            setSubmitting(true);
+            setError(null);
+            try {
+              const undoRes = await fetch("/api/schedule-overrides", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(restorePayload),
+              });
+              const undoData = await undoRes.json().catch(() => ({}));
+              if (!undoRes.ok) {
+                setError(undoData.error ?? "Failed to restore irregular class.");
+                return;
+              }
+              setSubmitting(false);
+              showToast(`Restored ${ev.title}`);
+              await refreshCurrentWeek();
+            } catch {
+              setError("Network error while restoring irregular class.");
+            } finally {
+              setSubmitting(false);
+            }
+          },
+        });
         await refreshCurrentWeek();
         return;
       }
@@ -751,8 +1225,22 @@ export default function CalendarClient({
           setError(data.error ?? "Failed to cancel class occurrence.");
           return;
         }
+        const createdId: number | undefined = data.overrides?.[0]?.id;
+        const origDate = ev.originalDate;
+        setSubmitting(false);
         showToast(
-          `Cancelled ${ev.title} for ${formatIsoDateShort(ev.originalDate)}`
+          `Cancelled ${ev.title} for ${formatIsoDateShort(origDate)}`,
+          typeof createdId === "number"
+            ? {
+                undoLabel: "Undo",
+                onUndo: () =>
+                  handleDeleteScheduleOverride(
+                    createdId,
+                    "single",
+                    `Restored ${ev.title} for ${formatIsoDateShort(origDate)}`
+                  ),
+              }
+            : undefined
         );
         await refreshCurrentWeek();
         return;
@@ -776,6 +1264,465 @@ export default function CalendarClient({
     } finally {
       setSubmitting(false);
     }
+  }
+
+  const handleResizeEventDuration = useCallback(
+    async (ev: CalendarEventDto, nextDuration: AllowedDuration) => {
+      if (!dbReady || ev.duration === nextDuration) return;
+      setSavingResize({ key: ev.key, duration: nextDuration });
+      setSubmitting(true);
+      setError(null);
+      try {
+        let res: Response;
+        let successMsg: string;
+
+        if (ev.source === "irregular" && ev.overrideId !== null) {
+          res = await fetch(
+            `/api/schedule-overrides/${ev.overrideId}?scope=single`,
+            {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ duration: nextDuration }),
+            }
+          );
+          successMsg = `Resized ${ev.title} to ${nextDuration} min`;
+        } else if (ev.source === "rescheduled" && ev.overrideId !== null) {
+          const matchedClass =
+            ev.classId !== null
+              ? classes.find((c) => c.id === ev.classId)
+              : undefined;
+          if (
+            ev.movedFromLabel === null &&
+            !ev.note &&
+            matchedClass &&
+            matchedClass.duration === nextDuration
+          ) {
+            res = await fetch(
+              `/api/schedule-overrides/${ev.overrideId}?scope=single`,
+              { method: "DELETE" }
+            );
+            successMsg = `Restored ${ev.title} to ${nextDuration} min`;
+          } else {
+            res = await fetch(
+              `/api/schedule-overrides/${ev.overrideId}?scope=single`,
+              {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ duration: nextDuration }),
+              }
+            );
+            successMsg = `Resized ${ev.title} to ${nextDuration} min`;
+          }
+        } else if (
+          ev.source === "permanent" &&
+          ev.classScheduleId !== null &&
+          ev.originalDate !== null
+        ) {
+          res = await fetch("/api/schedule-overrides", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "reschedule",
+              classScheduleId: ev.classScheduleId,
+              originalDate: ev.originalDate,
+              targetDate: ev.date,
+              targetStartTime: ev.startTime,
+              duration: nextDuration,
+              repeatWeeks: 1,
+              note: null,
+            }),
+          });
+          successMsg = `Resized ${ev.title} to ${nextDuration} min (${formatIsoDateShort(ev.date)})`;
+        } else {
+          return;
+        }
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(data.error ?? "Failed to update class duration.");
+          return;
+        }
+        showToast(successMsg);
+        await refreshCurrentWeek();
+      } catch {
+        setError("Network error while updating class duration.");
+      } finally {
+        setSavingResize(null);
+        setSubmitting(false);
+      }
+    },
+    [classes, dbReady, refreshCurrentWeek, showToast]
+  );
+
+  const isDraggingResize = resizeState !== null;
+
+  useEffect(() => {
+    resizeStateRef.current = resizeState;
+  }, [resizeState]);
+
+  useEffect(() => {
+    if (!isDraggingResize) return;
+
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "ns-resize";
+    document.body.style.userSelect = "none";
+
+    function handlePointerMove(e: PointerEvent) {
+      const current = resizeStateRef.current;
+      if (!current) return;
+      const deltaY = e.clientY - current.startY;
+      const rawMinutes = current.initialDuration + (deltaY / HOUR_HEIGHT) * 60;
+      const snapped: AllowedDuration = rawMinutes < 45 ? 30 : 60;
+      if (snapped !== current.previewDuration) {
+        const next: EventResizeState = {
+          ...current,
+          previewDuration: snapped,
+        };
+        resizeStateRef.current = next;
+        setResizeState(next);
+      }
+    }
+
+    function finishResize(commit: boolean) {
+      const current = resizeStateRef.current;
+      resizeStateRef.current = null;
+      setResizeState(null);
+
+      suppressEventClickRef.current = true;
+      window.setTimeout(() => {
+        suppressEventClickRef.current = false;
+      }, 0);
+
+      if (commit && current && current.previewDuration !== current.ev.duration) {
+        void handleResizeEventDuration(current.ev, current.previewDuration);
+      }
+    }
+
+    const onUp = () => finishResize(true);
+    const onCancel = () => finishResize(false);
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+    };
+  }, [isDraggingResize, handleResizeEventDuration]);
+
+  function startEventResize(e: React.PointerEvent, ev: CalendarEventDto) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (!dbReady || submitting || dragStateRef.current !== null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const initial: EventResizeState = {
+      ev,
+      startY: e.clientY,
+      initialDuration: ev.duration,
+      previewDuration: snapToAllowedDuration(ev.duration),
+    };
+    resizeStateRef.current = initial;
+    setResizeState(initial);
+  }
+
+  const handleDropMoveEvent = useCallback(
+    async (
+      ev: CalendarEventDto,
+      targetDate: string,
+      targetStartTime: string
+    ) => {
+      if (
+        !dbReady ||
+        (ev.date === targetDate && ev.startTime === targetStartTime)
+      ) {
+        return;
+      }
+      const targetStartMin = timeToMinutes(targetStartTime);
+      setSavingMove({
+        key: ev.key,
+        date: targetDate,
+        startMin: targetStartMin,
+        startTime: targetStartTime,
+      });
+      setSubmitting(true);
+      setError(null);
+      try {
+        let res: Response;
+        let successMsg: string;
+
+        if (
+          ev.source === "permanent" &&
+          ev.classScheduleId !== null &&
+          ev.originalDate !== null
+        ) {
+          res = await fetch("/api/schedule-overrides", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "reschedule",
+              classScheduleId: ev.classScheduleId,
+              originalDate: ev.originalDate,
+              targetDate,
+              targetStartTime,
+              duration: null,
+              repeatWeeks: 1,
+              note: null,
+            }),
+          });
+          successMsg = `Moved ${ev.title} to ${formatIsoDateWithWeekday(targetDate)}, ${formatTime12h(targetStartTime)}`;
+        } else if (ev.source === "rescheduled" && ev.overrideId !== null) {
+          const matchedClass =
+            ev.classId !== null
+              ? classes.find((c) => c.id === ev.classId)
+              : undefined;
+          const returnedToOriginal =
+            targetDate === ev.originalDate &&
+            targetStartTime === ev.originalStartTime &&
+            !ev.note &&
+            (!matchedClass || matchedClass.duration === ev.duration);
+
+          if (returnedToOriginal) {
+            res = await fetch(
+              `/api/schedule-overrides/${ev.overrideId}?scope=single`,
+              { method: "DELETE" }
+            );
+            successMsg = `Restored ${ev.title} to its usual time`;
+          } else {
+            res = await fetch(
+              `/api/schedule-overrides/${ev.overrideId}?scope=single`,
+              {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ targetDate, targetStartTime }),
+              }
+            );
+            successMsg = `Moved ${ev.title} to ${formatIsoDateWithWeekday(targetDate)}, ${formatTime12h(targetStartTime)}`;
+          }
+        } else if (ev.source === "irregular" && ev.overrideId !== null) {
+          res = await fetch(
+            `/api/schedule-overrides/${ev.overrideId}?scope=single`,
+            {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ targetDate, targetStartTime }),
+            }
+          );
+          successMsg = `Moved ${ev.title} to ${formatIsoDateWithWeekday(targetDate)}, ${formatTime12h(targetStartTime)}`;
+        } else {
+          return;
+        }
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(data.error ?? "Failed to move class.");
+          return;
+        }
+        showToast(successMsg);
+        await refreshCurrentWeek();
+      } catch {
+        setError("Network error while moving class.");
+      } finally {
+        setSavingMove(null);
+        setSubmitting(false);
+      }
+    },
+    [classes, dbReady, refreshCurrentWeek, showToast]
+  );
+
+  const hasDragSession = dragState !== null;
+  const isDragActive = Boolean(dragState?.activated);
+
+  useEffect(() => {
+    dragStateRef.current = dragState;
+  }, [dragState]);
+
+  useEffect(() => {
+    if (!isDragActive) return;
+
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "grabbing";
+    document.body.style.userSelect = "none";
+
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+    };
+  }, [isDragActive]);
+
+  useEffect(() => {
+    if (!hasDragSession) return;
+
+    function resolveTargetColumn(clientX: number): {
+      date: string;
+      rect: DOMRect;
+    } | null {
+      const days = calendarDaysRef.current;
+      if (days.length === 0) return null;
+
+      let firstEntry: { date: string; rect: DOMRect } | null = null;
+      let lastEntry: { date: string; rect: DOMRect } | null = null;
+
+      for (const day of days) {
+        const el = dayColRefs.current.get(day.date);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (!firstEntry) firstEntry = { date: day.date, rect };
+        lastEntry = { date: day.date, rect };
+        if (clientX >= rect.left && clientX <= rect.right) {
+          return { date: day.date, rect };
+        }
+      }
+
+      if (firstEntry && clientX < firstEntry.rect.left) return firstEntry;
+      return lastEntry;
+    }
+
+    function handlePointerMove(e: PointerEvent) {
+      const current = dragStateRef.current;
+      if (!current || e.pointerId !== current.pointerId) return;
+
+      const dist = Math.hypot(
+        e.clientX - current.startX,
+        e.clientY - current.startY
+      );
+      const nextActivated = current.activated || dist >= DRAG_THRESHOLD_PX;
+      if (!nextActivated) return;
+
+      const targetCol = resolveTargetColumn(e.clientX);
+      if (!targetCol) return;
+
+      const { minHour: gridMinHour, maxHour: gridMaxHour } =
+        gridHoursRef.current;
+      const rawMin =
+        gridMinHour * 60 +
+        ((e.clientY - targetCol.rect.top - current.grabOffsetY) / HOUR_HEIGHT) *
+          60;
+      const snappedMin = Math.round(rawMin / DRAG_SNAP_MINUTES) * DRAG_SNAP_MINUTES;
+      const maxStartMin = Math.min(
+        Math.max(
+          gridMinHour * 60,
+          Math.min(gridMaxHour * 60, 1440) - current.ev.duration
+        ),
+        1425
+      );
+      const clampedMin = Math.max(
+        gridMinHour * 60,
+        Math.min(maxStartMin, snappedMin)
+      );
+
+      if (
+        nextActivated !== current.activated ||
+        targetCol.date !== current.previewDate ||
+        clampedMin !== current.previewStartMin
+      ) {
+        const next: EventDragState = {
+          ...current,
+          activated: nextActivated,
+          previewDate: targetCol.date,
+          previewStartMin: clampedMin,
+          previewStartTime: minutesToHHMM(clampedMin),
+        };
+        dragStateRef.current = next;
+        setDragState(next);
+      }
+    }
+
+    function finishDrag(commit: boolean) {
+      const current = dragStateRef.current;
+      dragStateRef.current = null;
+      setDragState(null);
+
+      if (current?.activated) {
+        suppressEventClickRef.current = true;
+        window.setTimeout(() => {
+          suppressEventClickRef.current = false;
+        }, 0);
+
+        if (
+          commit &&
+          (current.previewDate !== current.ev.date ||
+            current.previewStartTime !== current.ev.startTime)
+        ) {
+          void handleDropMoveEvent(
+            current.ev,
+            current.previewDate,
+            current.previewStartTime
+          );
+        }
+      }
+    }
+
+    const onUp = (e: PointerEvent) => {
+      const current = dragStateRef.current;
+      if (!current || e.pointerId !== current.pointerId) return;
+      finishDrag(true);
+    };
+    const onCancel = (e: PointerEvent) => {
+      const current = dragStateRef.current;
+      if (!current || e.pointerId !== current.pointerId) return;
+      finishDrag(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finishDrag(false);
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [hasDragSession, handleDropMoveEvent]);
+
+  function startEventDrag(e: React.PointerEvent, ev: CalendarEventDto) {
+    if (
+      !dbReady ||
+      submitting ||
+      resizeState !== null ||
+      ev.loggedSession !== null
+    ) {
+      return;
+    }
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (
+      (e.target as HTMLElement | null)?.closest(
+        "button, a, .cal-event-resize-handle"
+      )
+    ) {
+      return;
+    }
+    if (e.pointerType === "mouse") {
+      e.preventDefault();
+    }
+    const grabOffsetY =
+      e.clientY - (e.currentTarget as HTMLElement).getBoundingClientRect().top;
+    const initial: EventDragState = {
+      ev,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      grabOffsetY,
+      activated: false,
+      previewDate: ev.date,
+      previewStartMin: ev.startMin,
+      previewStartTime: ev.startTime,
+    };
+    dragStateRef.current = initial;
+    setDragState(initial);
   }
 
   async function handleSubmitIrregular(
@@ -1086,8 +2033,30 @@ export default function CalendarClient({
       )}
 
       {toast && (
-        <div className="banner banner-ok" role="status" style={{ marginBottom: 0 }}>
-          <span>{toast}</span>
+        <div
+          className="banner banner-ok cal-toast-banner"
+          role="status"
+          style={{ marginBottom: 0 }}
+        >
+          <span>{toast.message}</span>
+          {toast.onUndo && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs cal-toast-undo"
+              disabled={submitting}
+              onClick={() => {
+                const fn = toast.onUndo;
+                if (toastTimerRef.current !== null) {
+                  window.clearTimeout(toastTimerRef.current);
+                  toastTimerRef.current = null;
+                }
+                setToast(null);
+                if (fn) void fn();
+              }}
+            >
+              {toast.undoLabel ?? "Undo"}
+            </button>
+          )}
         </div>
       )}
 
@@ -1150,14 +2119,6 @@ export default function CalendarClient({
               />
               <span>Available slots</span>
             </label>
-            <label className="cal-toggle">
-              <input
-                type="checkbox"
-                checked={showGhosts}
-                onChange={(e) => setShowGhosts(e.target.checked)}
-              />
-              <span>Moved / cancelled</span>
-            </label>
             <label htmlFor="cal-type-filter" className="sr-only">
               Filter by class type
             </label>
@@ -1178,21 +2139,45 @@ export default function CalendarClient({
 
         <div className="cal-legend-bar">
           <div className="week-legend">
-            <span className="week-legend-item">
-              <span className="week-legend-dot week-legend-dot-online" />
-              Permanent
+            <span className="week-legend-group-label">Future:</span>
+            <span
+              className="week-legend-item"
+              title="Future class with open spots"
+            >
+              <span className="week-legend-dot cal-dot-future-available" />
+              Available
             </span>
-            <span className="week-legend-item">
-              <span className="week-legend-dot cal-dot-moved" />
-              Temp moved
+            <span
+              className="week-legend-item"
+              title="Future class at capacity or booked irregular class"
+            >
+              <span className="week-legend-dot cal-dot-future-full" />
+              Full
             </span>
-            <span className="week-legend-item">
-              <span className="week-legend-dot cal-dot-irregular" />
-              Irregular
+            <span className="week-legend-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="week-legend-group-label">Past:</span>
+            <span
+              className="week-legend-item"
+              title="Completed and logged session"
+            >
+              <span className="week-legend-dot cal-dot-past-logged" />
+              Logged
+            </span>
+            <span
+              className="week-legend-item"
+              title="Past class not yet logged"
+            >
+              <span className="week-legend-dot cal-dot-past-unlogged" />
+              Not logged
+            </span>
+            <span className="week-legend-sep" aria-hidden="true">
+              ·
             </span>
             <span className="week-legend-item">
               <span className="week-legend-dot cal-dot-available" />
-              Available
+              Open slot
             </span>
             <span className="week-legend-item">
               <span className="week-legend-dot cal-dot-unavailable" />
@@ -1201,6 +2186,16 @@ export default function CalendarClient({
           </div>
           <div className="cal-stats tabular">
             <span>{totalEvents} classes</span>
+            <span>·</span>
+            <span>{loggedCount} logged</span>
+            {unloggedPastCount > 0 && (
+              <>
+                <span>·</span>
+                <span className="cal-stat-alert">
+                  {unloggedPastCount} not logged
+                </span>
+              </>
+            )}
             <span>·</span>
             <span>{formatDurationShort(totalAvailableMinutes)} open</span>
           </div>
@@ -1264,12 +2259,48 @@ export default function CalendarClient({
 
               {calendar.days.map((day) => {
                 const dayEvents = positionedByDate.get(day.date) ?? [];
+                const isDropTargetDay =
+                  Boolean(dragState?.activated) &&
+                  dragState?.previewDate === day.date;
                 return (
                   <div
                     key={day.date}
+                    ref={(el) => {
+                      if (el) dayColRefs.current.set(day.date, el);
+                      else dayColRefs.current.delete(day.date);
+                    }}
                     className={`week-day-col cal-day-col-unavail${
                       day.isToday ? " cal-day-col-today" : ""
-                    }`}
+                    }${isDropTargetDay ? " cal-day-col-drop-target" : ""}`}
+                    onDoubleClick={(e) => {
+                      if (!dbReady || submitting) return;
+                      if (
+                        (e.target as HTMLElement | null)?.closest(
+                          ".week-event, .cal-avail-slot"
+                        )
+                      ) {
+                        return;
+                      }
+                      const rawMin =
+                        minHour * 60 +
+                        ((e.clientY -
+                          e.currentTarget.getBoundingClientRect().top) /
+                          HOUR_HEIGHT) *
+                          60;
+                      const snappedMin =
+                        Math.floor(rawMin / DRAG_SNAP_MINUTES) *
+                        DRAG_SNAP_MINUTES;
+                      const maxMin = Math.min(maxHour * 60 - 30, 1410);
+                      const clampedMin = Math.max(
+                        minHour * 60,
+                        Math.min(maxMin, snappedMin)
+                      );
+                      openIrregularModal({
+                        date: day.date,
+                        startTime: minutesToHHMM(clampedMin),
+                        duration: 60,
+                      });
+                    }}
                   >
                     {/* Layer 1: Effective open availability backdrop */}
                     {day.effectiveAvailability.map((iv, idx) => {
@@ -1320,7 +2351,29 @@ export default function CalendarClient({
                             )} (${formatDurationShort(
                               slot.durationMin
                             )}). Click to pre-schedule or block.`}
-                            onClick={() => setSlotAction({ date: day.date, slot })}
+                            onClick={(e) => {
+                              const offsetY =
+                                e.clientY -
+                                e.currentTarget.getBoundingClientRect().top;
+                              const offsetMin =
+                                Math.floor(
+                                  ((offsetY / HOUR_HEIGHT) * 60) /
+                                    DRAG_SNAP_MINUTES
+                                ) * DRAG_SNAP_MINUTES;
+                              const maxStart = Math.max(
+                                slot.startMin,
+                                slot.endMin - 30
+                              );
+                              const snappedStartMin = Math.max(
+                                slot.startMin,
+                                Math.min(maxStart, slot.startMin + offsetMin)
+                              );
+                              setSlotAction({
+                                date: day.date,
+                                slot,
+                                clickedStartTime: minutesToHHMM(snappedStartMin),
+                              });
+                            }}
                           >
                             <span className="cal-avail-slot-text tabular">
                               {compact
@@ -1336,68 +2389,63 @@ export default function CalendarClient({
                         );
                       })}
 
-                    {/* Layer 3: Non-blocking moved-away / cancelled ghost markers */}
-                    {showGhosts &&
-                      day.ghostEvents.map((ghost) => {
-                        const topPx =
-                          ((ghost.startMin - minHour * 60) / 60) * HOUR_HEIGHT;
-                        return (
-                          <button
-                            key={ghost.key}
-                            type="button"
-                            className={`cal-ghost${
-                              ghost.kind === "cancelled"
-                                ? " cal-ghost-cancelled"
-                                : ""
-                            }`}
-                            style={{ top: topPx + 2 }}
-                            title={
-                              ghost.kind === "cancelled"
-                                ? `${ghost.className} cancelled on ${day.dateLabel}. Click to restore.`
-                                : `${ghost.className} moved to ${ghost.movedToLabel}. Click to revert.`
-                            }
-                            onClick={() => openGhostModal(ghost)}
-                          >
-                            <span className="cal-ghost-label">
-                              {ghost.kind === "cancelled"
-                                ? `${ghost.className} cancelled`
-                                : `${ghost.className} → ${ghost.movedToLabel}`}
-                            </span>
-                          </button>
-                        );
-                      })}
-
-                    {/* Layer 4: Scheduled events */}
+                    {/* Layer 3: Scheduled events */}
                     {dayEvents.map((ev) => {
+                      const isResizing = resizeState?.ev.key === ev.key;
+                      const isDragOrigin =
+                        Boolean(dragState?.activated) &&
+                        dragState?.ev.key === ev.key;
+                      const activeOverrideDuration = isResizing
+                        ? resizeState.previewDuration
+                        : savingResize?.key === ev.key
+                          ? savingResize.duration
+                          : null;
+                      const displayDuration =
+                        activeOverrideDuration ?? ev.duration;
                       const topPx =
                         ((ev.startMin - minHour * 60) / 60) * HOUR_HEIGHT;
                       const heightPx = Math.max(
                         30,
-                        ((ev.endMin - ev.startMin) / 60) * HOUR_HEIGHT - 2
+                        (displayDuration / 60) * HOUR_HEIGHT - 2
                       );
                       const widthPct = 100 / ev.colCount;
                       const leftPct = ev.colIndex * widthPct;
                       const timeLabel = formatTimeRange(
                         ev.startTime,
-                        ev.duration
+                        displayDuration
                       );
-                      const sourceClass =
-                        ev.source === "rescheduled"
-                          ? "week-event-rescheduled"
-                          : ev.source === "irregular"
-                            ? "week-event-irregular"
-                            : ev.location === "online"
-                              ? "week-event-online"
-                              : "week-event-inperson";
+                      const visualState = getEventVisualState(
+                        ev,
+                        nowPacific.date,
+                        nowPacific.minutesFromMidnight
+                      );
+                      const isLogged = ev.loggedSession !== null;
+                      const isDraggable = dbReady && !isLogged;
+                      const stateClass = getEventStateClass(visualState);
                       const ultraCompact = heightPx < 42;
-                      const logSessionHref = getLogSessionHref(ev);
+                      const isFuture =
+                        visualState === "future-available" ||
+                        visualState === "future-full";
+                      const statusTitleSuffix = isLogged
+                        ? ` · Logged (${ev.loggedSession!.students.length} attended)`
+                        : visualState === "past-unlogged"
+                          ? " · Not logged"
+                          : visualState === "future-full"
+                            ? ev.capacity !== null && ev.enrolledCount !== null
+                              ? ` · Full (${ev.enrolledCount}/${ev.capacity})`
+                              : " · Booked"
+                            : ` · Available (${ev.enrolledCount}/${ev.capacity})`;
 
                       return (
                         <div
                           key={ev.key}
                           role="button"
                           tabIndex={0}
-                          onClick={() => openEventModal(ev)}
+                          onPointerDown={(e) => startEventDrag(e, ev)}
+                          onClick={() => {
+                            if (suppressEventClickRef.current) return;
+                            openEventModal(ev);
+                          }}
                           onKeyDown={(e) => {
                             if (
                               e.target === e.currentTarget &&
@@ -1407,16 +2455,20 @@ export default function CalendarClient({
                               openEventModal(ev);
                             }
                           }}
-                          className={`week-event ${sourceClass}${
+                          className={`week-event ${stateClass}${
                             ultraCompact ? " cal-event-compact" : ""
-                          }${logSessionHref ? " cal-event-has-log" : ""}`}
+                          } cal-event-has-log${
+                            isResizing ? " cal-event-resizing" : ""
+                          }${isDraggable ? " cal-event-draggable" : ""}${
+                            isDragOrigin ? " cal-event-drag-origin" : ""
+                          }`}
                           style={{
                             top: topPx + 1,
                             height: heightPx,
                             left: `calc(${leftPct}% + 3px)`,
                             width: `calc(${widthPct}% - 6px)`,
                           }}
-                          title={`${ev.title} — ${day.shortDay} ${day.dateLabel}, ${timeLabel}${
+                          title={`${ev.title} — ${day.shortDay} ${day.dateLabel}, ${timeLabel}${statusTitleSuffix}${
                             ev.outsideAvailability
                               ? " (outside usual hours)"
                               : ""
@@ -1424,48 +2476,31 @@ export default function CalendarClient({
                             ev.movedFromLabel
                               ? ` (moved from ${ev.movedFromLabel})`
                               : ""
-                          }. Click for options.`}
+                          }. ${
+                            isDraggable
+                              ? "Drag to move or click for options."
+                              : "Click for options."
+                          }`}
                         >
-                          <button
-                            type="button"
-                            className="cal-event-action-btn cal-event-action-x"
-                            disabled={!dbReady || submitting}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleQuickRemoveEvent(ev);
-                            }}
-                            title={
-                              ev.source === "irregular"
-                                ? `Delete ${ev.title}`
-                                : `Cancel ${ev.title} on ${day.dateLabel}`
-                            }
-                            aria-label={
-                              ev.source === "irregular"
-                                ? `Delete ${ev.title}`
-                                : `Cancel ${ev.title} on ${day.dateLabel}`
-                            }
-                          >
-                            <svg
-                              width="10"
-                              height="10"
-                              viewBox="0 0 16 16"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2.2"
-                              strokeLinecap="round"
-                              aria-hidden="true"
-                            >
-                              <path d="M4 4l8 8M12 4l-8 8" />
-                            </svg>
-                          </button>
-
-                          {logSessionHref && (
-                            <Link
-                              href={logSessionHref}
-                              className="cal-event-action-btn cal-event-action-check"
-                              onClick={(e) => e.stopPropagation()}
-                              title={`Log session for ${ev.title}`}
-                              aria-label={`Log session for ${ev.title} on ${day.dateLabel}`}
+                          {!isLogged && (
+                            <button
+                              type="button"
+                              className="cal-event-action-btn cal-event-action-x"
+                              disabled={!dbReady || submitting}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleQuickRemoveEvent(ev);
+                              }}
+                              title={
+                                ev.source === "irregular"
+                                  ? `Delete ${ev.title}`
+                                  : `Cancel ${ev.title} on ${day.dateLabel}`
+                              }
+                              aria-label={
+                                ev.source === "irregular"
+                                  ? `Delete ${ev.title}`
+                                  : `Cancel ${ev.title} on ${day.dateLabel}`
+                              }
                             >
                               <svg
                                 width="10"
@@ -1475,18 +2510,54 @@ export default function CalendarClient({
                                 stroke="currentColor"
                                 strokeWidth="2.2"
                                 strokeLinecap="round"
-                                strokeLinejoin="round"
                                 aria-hidden="true"
                               >
-                                <path d="M3 8.5l3.5 3.5L13 4.5" />
+                                <path d="M4 4l8 8M12 4l-8 8" />
                               </svg>
-                            </Link>
+                            </button>
                           )}
+
+                          <button
+                            type="button"
+                            className={`cal-event-action-btn cal-event-action-check${
+                              isLogged ? " cal-event-action-check-logged" : ""
+                            }`}
+                            disabled={!dbReady}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openLogSessionModal(ev);
+                            }}
+                            title={
+                              isLogged
+                                ? `Logged (${ev.loggedSession!.students.length} attended) — click to edit`
+                                : `Log session for ${ev.title}`
+                            }
+                            aria-label={
+                              isLogged
+                                ? `Edit logged session for ${ev.title} on ${day.dateLabel}`
+                                : `Log session for ${ev.title} on ${day.dateLabel}`
+                            }
+                          >
+                            <svg
+                              width="10"
+                              height="10"
+                              viewBox="0 0 16 16"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.4"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M3 8.5l3.5 3.5L13 4.5" />
+                            </svg>
+                          </button>
 
                           <div className="cal-event-content">
                             {ultraCompact ? (
                               <div className="cal-event-inline">
                                 <span className="week-event-title cal-inline-title">
+                                  {isLogged ? "✓ " : ""}
                                   {ev.title}
                                 </span>
                                 <span className="week-event-time tabular">
@@ -1499,18 +2570,52 @@ export default function CalendarClient({
                                   <span className="week-event-time tabular">
                                     {timeLabel}
                                   </span>
-                                  {ev.source === "rescheduled" && (
-                                    <span className="cal-pill cal-pill-moved">
-                                      Moved
+                                  {visualState === "past-unlogged" && (
+                                    <span className="cal-pill cal-pill-unlogged">
+                                      Not logged
                                     </span>
                                   )}
-                                  {ev.source === "irregular" && (
-                                    <span className="cal-pill cal-pill-irregular">
-                                      Irreg
+                                  {visualState === "past-logged" && (
+                                    <span className="cal-pill cal-pill-logged">
+                                      Logged
                                     </span>
                                   )}
+                                  {isFuture &&
+                                    ev.capacity !== null &&
+                                    ev.enrolledCount !== null && (
+                                      <span
+                                        className={`cal-pill tabular ${
+                                          visualState === "future-full"
+                                            ? "cal-pill-full"
+                                            : "cal-pill-cap"
+                                        }`}
+                                      >
+                                        {visualState === "future-full"
+                                          ? `Full ${ev.enrolledCount}/${ev.capacity}`
+                                          : `${ev.enrolledCount}/${ev.capacity}`}
+                                      </span>
+                                    )}
+                                  {isFuture &&
+                                    ev.source === "irregular" &&
+                                    ev.capacity === null && (
+                                      <span className="cal-pill cal-pill-full">
+                                        Irreg
+                                      </span>
+                                    )}
+                                  {isFuture &&
+                                    ev.source === "rescheduled" &&
+                                    ev.colCount === 1 && (
+                                      <span className="cal-pill cal-pill-moved">
+                                        {ev.movedFromLabel === null
+                                          ? `${displayDuration}m`
+                                          : "Moved"}
+                                      </span>
+                                    )}
                                   {ev.source === "permanent" &&
-                                    ev.outsideAvailability && (
+                                    ev.outsideAvailability &&
+                                    ev.colCount === 1 &&
+                                    !isLogged &&
+                                    visualState !== "past-unlogged" && (
                                       <span
                                         className="cal-pill cal-pill-outside"
                                         title="Overlaps unavailable / break hours"
@@ -1524,21 +2629,121 @@ export default function CalendarClient({
                                 </div>
                                 {heightPx >= 66 && (
                                   <div className="week-event-meta">
-                                    {ev.source === "rescheduled" &&
-                                    ev.movedFromLabel
-                                      ? `from ${ev.movedFromLabel}`
-                                      : ev.source === "irregular" &&
-                                          ev.studentName
-                                        ? ev.studentName
-                                        : `${ev.classType ?? "class"} · ${ev.location}`}
+                                    {isLogged
+                                      ? `✓ ${ev.loggedSession!.students.length} attended`
+                                      : ev.source === "rescheduled" &&
+                                          ev.movedFromLabel
+                                        ? `from ${ev.movedFromLabel}`
+                                        : ev.source === "irregular" &&
+                                            ev.studentName
+                                          ? ev.studentName
+                                          : `${ev.classType ?? "class"} · ${ev.location}`}
                                   </div>
                                 )}
                               </>
                             )}
                           </div>
+
+                          {dbReady && !isLogged && (
+                            <div
+                              className="cal-event-resize-handle"
+                              role="separator"
+                              tabIndex={0}
+                              aria-orientation="horizontal"
+                              aria-label={`Drag to resize ${ev.title} to 30 or 60 minutes`}
+                              title="Drag bottom edge to snap to 30 or 60 min"
+                              onPointerDown={(e) => startEventResize(e, ev)}
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => {
+                                if (
+                                  e.key === "ArrowUp" ||
+                                  e.key === "ArrowDown"
+                                ) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  const target: AllowedDuration =
+                                    e.key === "ArrowUp" ? 30 : 60;
+                                  if (target !== ev.duration) {
+                                    void handleResizeEventDuration(ev, target);
+                                  }
+                                }
+                              }}
+                            >
+                              <span
+                                className="cal-event-resize-grip"
+                                aria-hidden="true"
+                              />
+                            </div>
+                          )}
+
+                          {isResizing && (
+                            <span
+                              className="cal-event-resize-badge tabular"
+                              aria-live="polite"
+                            >
+                              {displayDuration} min
+                            </span>
+                          )}
                         </div>
                       );
                     })}
+                    {/* Drag-and-drop live snapped preview */}
+                    {isDropTargetDay &&
+                      dragState &&
+                      (() => {
+                        const previewTop =
+                          ((dragState.previewStartMin - minHour * 60) / 60) *
+                            HOUR_HEIGHT +
+                          1;
+                        const previewHeight = Math.max(
+                          30,
+                          (dragState.ev.duration / 60) * HOUR_HEIGHT - 2
+                        );
+                        const previewTimeLabel = formatTimeRange(
+                          dragState.previewStartTime,
+                          dragState.ev.duration
+                        );
+                        const previewStateClass = getEventStateClass(
+                          getEventVisualState(
+                            {
+                              ...dragState.ev,
+                              date: day.date,
+                              endMin: Math.min(
+                                1440,
+                                dragState.previewStartMin +
+                                  dragState.ev.duration
+                              ),
+                            },
+                            nowPacific.date,
+                            nowPacific.minutesFromMidnight
+                          )
+                        );
+                        return (
+                          <div
+                            className={`week-event ${previewStateClass} cal-drag-preview`}
+                            style={{
+                              top: previewTop,
+                              height: previewHeight,
+                            }}
+                            aria-hidden="true"
+                          >
+                            <span className="cal-drag-time-badge tabular">
+                              {day.shortDay} · {previewTimeLabel}
+                            </span>
+                            <div className="cal-event-content">
+                              <div className="week-event-top">
+                                <span className="week-event-time tabular">
+                                  {previewTimeLabel}
+                                </span>
+                              </div>
+                              <div className="week-event-title">
+                                {dragState.ev.title}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
                     {/* Layer 5: Current time indicator line */}
                     {nowPacific &&
                       day.date === nowPacific.date &&
@@ -1615,7 +2820,7 @@ export default function CalendarClient({
                         openIrregularModal({
                           date: day.date,
                           startTime: slot.startTime,
-                          duration: Math.min(60, slot.durationMin),
+                          duration: slot.durationMin < 60 ? 30 : 60,
                         })
                       }
                     >
@@ -1812,8 +3017,8 @@ export default function CalendarClient({
                   onClick={() =>
                     openIrregularModal({
                       date: slotAction.date,
-                      startTime: slotAction.slot.startTime,
-                      duration: Math.min(60, slotAction.slot.durationMin),
+                      startTime: slotAction.clickedStartTime,
+                      duration: slotAction.slot.durationMin < 60 ? 30 : 60,
                     })
                   }
                 >
@@ -1871,17 +3076,45 @@ export default function CalendarClient({
             </div>
             <div className="modal-body section-stack">
               <div className="chips">
-                <span
-                  className={`badge ${
-                    selectedEvent.source === "rescheduled"
-                      ? "badge-brass"
-                      : selectedEvent.source === "irregular"
-                        ? "cal-badge-irregular"
-                        : "badge-info"
-                  }`}
-                >
+                {(() => {
+                  const st = getEventVisualState(
+                    selectedEvent,
+                    nowPacific.date,
+                    nowPacific.minutesFromMidnight
+                  );
+                  if (st === "past-logged") {
+                    return (
+                      <span className="badge badge-green">
+                        ✓ Logged · {selectedEvent.loggedSession!.students.length}{" "}
+                        attended
+                      </span>
+                    );
+                  }
+                  if (st === "past-unlogged") {
+                    return <span className="badge badge-err">Not logged</span>;
+                  }
+                  if (st === "future-full") {
+                    return (
+                      <span className="badge badge-brass tabular">
+                        {selectedEvent.capacity !== null &&
+                        selectedEvent.enrolledCount !== null
+                          ? `Full (${selectedEvent.enrolledCount}/${selectedEvent.capacity})`
+                          : "Booked"}
+                      </span>
+                    );
+                  }
+                  return (
+                    <span className="badge badge-info tabular">
+                      Open spots ({selectedEvent.enrolledCount}/
+                      {selectedEvent.capacity})
+                    </span>
+                  );
+                })()}
+                <span className="badge badge-neutral">
                   {selectedEvent.source === "rescheduled"
-                    ? "Temporarily moved"
+                    ? selectedEvent.movedFromLabel === null
+                      ? "Duration override"
+                      : "Temporarily moved"
                     : selectedEvent.source === "irregular"
                       ? "Irregular class"
                       : "Permanent weekly slot"}
@@ -1904,6 +3137,47 @@ export default function CalendarClient({
                 )}
               </div>
 
+              {selectedEvent.loggedSession && (
+                <div className="cal-logged-summary">
+                  <div className="cal-logged-summary-row">
+                    <strong>Logged session details</strong>
+                    <span className="tabular sub-text">
+                      {selectedEvent.loggedSession.effectiveDuration ??
+                        selectedEvent.duration}{" "}
+                      min ·{" "}
+                      {formatCurrency(
+                        selectedEvent.loggedSession.effectiveRatePerStudent
+                      )}
+                      /student
+                      {selectedEvent.loggedSession.pricePerStudentOverride !==
+                      null
+                        ? " (custom)"
+                        : " (auto)"}
+                      {selectedEvent.loggedSession.students.length > 0
+                        ? ` · ${formatCurrency(
+                            selectedEvent.loggedSession
+                              .effectiveRatePerStudent *
+                              selectedEvent.loggedSession.students.length
+                          )} total`
+                        : ""}
+                    </span>
+                  </div>
+                  {selectedEvent.loggedSession.students.length > 0 ? (
+                    <div className="chips" style={{ marginTop: 6 }}>
+                      {selectedEvent.loggedSession.students.map((st) => (
+                        <span key={st.id} className="badge badge-green">
+                          {st.name}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="sub-text" style={{ marginTop: 4 }}>
+                      No attendees recorded
+                    </span>
+                  )}
+                </div>
+              )}
+
               {selectedEvent.movedFromLabel && (
                 <p className="sub-text">
                   Moved from <strong>{selectedEvent.movedFromLabel}</strong>.
@@ -1921,12 +3195,44 @@ export default function CalendarClient({
 
               {eventMode === "details" && (
                 <div className="cal-modal-actions">
+                  {selectedEvent.loggedSession ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={!dbReady}
+                        onClick={() => openLogSessionModal(selectedEvent)}
+                      >
+                        Edit Logged Session
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={!dbReady || deletingLogSession}
+                        onClick={() =>
+                          void handleDeleteLoggedSession(selectedEvent)
+                        }
+                      >
+                        {deletingLogSession ? "Removing…" : "Unlog Session"}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!dbReady}
+                      onClick={() => openLogSessionModal(selectedEvent)}
+                    >
+                      Log Session
+                    </button>
+                  )}
+
                   {(selectedEvent.source === "permanent" ||
                     selectedEvent.source === "rescheduled") && (
                     <>
                       <button
                         type="button"
-                        className="btn btn-primary btn-sm"
+                        className="btn btn-secondary btn-sm"
                         onClick={() => setEventMode("move")}
                       >
                         {selectedEvent.source === "rescheduled"
@@ -1984,7 +3290,7 @@ export default function CalendarClient({
                       <>
                         <button
                           type="button"
-                          className="btn btn-primary btn-sm"
+                          className="btn btn-secondary btn-sm"
                           onClick={() => openIrregularModal({ ev: selectedEvent })}
                         >
                           Edit Irregular Class
@@ -2021,16 +3327,6 @@ export default function CalendarClient({
                         )}
                       </>
                     )}
-
-                  {(() => {
-                    const href = getLogSessionHref(selectedEvent);
-                    if (!href) return null;
-                    return (
-                      <Link href={href} className="btn btn-secondary btn-sm">
-                        Log Session →
-                      </Link>
-                    );
-                  })()}
 
                   {selectedEvent.source === "permanent" &&
                     selectedEvent.classId !== null && (
@@ -2083,18 +3379,20 @@ export default function CalendarClient({
                     </div>
                     <div className="form-field">
                       <label htmlFor="move-dur" className="form-label">
-                        Duration (min) *
+                        Duration *
                       </label>
-                      <input
+                      <select
                         id="move-dur"
-                        type="number"
-                        min={15}
-                        max={480}
-                        required
-                        className="input tabular"
+                        className="select tabular"
                         value={moveDuration}
                         onChange={(e) => setMoveDuration(e.target.value)}
-                      />
+                      >
+                        {ALLOWED_DURATIONS.map((mins) => (
+                          <option key={mins} value={String(mins)}>
+                            {mins} min
+                          </option>
+                        ))}
+                      </select>
                     </div>
                     <div className="form-field">
                       <label htmlFor="move-weeks" className="form-label">
@@ -2211,80 +3509,244 @@ export default function CalendarClient({
         </div>
       )}
 
-      {/* Ghost Event Modal (Restore moved-away / cancelled permanent class) */}
-      {selectedGhost && (
+      {/* Inline Log / Edit Session Modal */}
+      {logModalEvent && (
         <div
           className="modal-backdrop"
-          onClick={() => setSelectedGhost(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="log-session-modal-title"
+          onClick={() => setLogModalEvent(null)}
         >
           <div
             className="modal-panel"
-            style={{ maxWidth: 460 }}
+            style={{ maxWidth: 600 }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
               <div>
-                <h2 className="modal-title">{selectedGhost.className}</h2>
-                <div className="sub-text tabular">
-                  Original slot: {formatIsoDateWithWeekday(selectedGhost.date)}{" "}
-                  · {formatTimeRange(selectedGhost.startTime, selectedGhost.duration)}
-                </div>
+                <h2 id="log-session-modal-title" className="modal-title">
+                  {logModalEvent.loggedSession
+                    ? "Edit Logged Session"
+                    : "Log Session"}
+                </h2>
+                <div className="sub-text">{logModalEvent.title}</div>
               </div>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={() => setSelectedGhost(null)}
+                onClick={() => setLogModalEvent(null)}
               >
                 Close
               </button>
             </div>
-            <div className="modal-body section-stack">
-              <p className="sub-text">
-                {selectedGhost.kind === "cancelled"
-                  ? "This permanent occurrence was cancelled."
-                  : `This permanent occurrence was moved to ${selectedGhost.movedToLabel}.`}
-                {selectedGhost.seriesCount > 1
-                  ? ` Part of a ${selectedGhost.seriesCount}-week series.`
-                  : ""}
-              </p>
-              {selectedGhost.note && (
-                <p className="sub-text">Note: {selectedGhost.note}</p>
-              )}
-              <div className="cal-modal-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={submitting}
-                  onClick={() =>
-                    handleDeleteScheduleOverride(
-                      selectedGhost.overrideId,
-                      "single",
-                      `Restored ${selectedGhost.className} on ${formatIsoDateShort(
-                        selectedGhost.date
-                      )}`
-                    )
-                  }
+            <form
+              className="modal-body section-stack"
+              onSubmit={handleSubmitLogSession}
+            >
+              {logModalError && (
+                <div
+                  className="banner banner-err"
+                  role="alert"
+                  style={{ marginBottom: 0 }}
                 >
-                  Restore This Week
-                </button>
-                {selectedGhost.seriesCount > 1 && (
+                  <span>{logModalError}</span>
                   <button
                     type="button"
-                    className="btn btn-danger btn-sm"
-                    disabled={submitting}
-                    onClick={() =>
-                      handleDeleteScheduleOverride(
-                        selectedGhost.overrideId,
-                        "series",
-                        `Restored all ${selectedGhost.seriesCount} weeks of ${selectedGhost.className}`
-                      )
-                    }
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setLogModalError(null)}
                   >
-                    Restore All {selectedGhost.seriesCount} Weeks
+                    Dismiss
                   </button>
+                </div>
+              )}
+
+              <div className="cal-log-time-box">
+                <div className="cal-log-time-main tabular">
+                  <strong>
+                    {formatIsoDateWithWeekday(logModalEvent.date)}
+                  </strong>{" "}
+                  · {formatTimeRange(logModalEvent.startTime, logDuration)} (
+                  {calendar.timezoneAbbr})
+                </div>
+                <div className="cal-log-time-sub">
+                  Saved with original calendar date &amp; time (Pacific)
+                </div>
+              </div>
+
+              <div className="chips">
+                <span
+                  className={`badge tabular ${
+                    logModalEvent.capacity !== null &&
+                    logStudentIds.length > logModalEvent.capacity
+                      ? "badge-warn"
+                      : "badge-neutral"
+                  }`}
+                >
+                  {logStudentIds.length}
+                  {logModalEvent.capacity !== null
+                    ? ` / ${logModalEvent.capacity}`
+                    : ""}{" "}
+                  attended · {logDuration} min ·{" "}
+                  {formatCurrency(logPreviewRate)}/student
+                  {logValidOverride !== null ? " (custom)" : " (auto)"}
+                </span>
+                {logStudentIds.length > 0 && (
+                  <span className="badge badge-green tabular">
+                    Total:{" "}
+                    {formatCurrency(logPreviewRate * logStudentIds.length)}
+                  </span>
                 )}
               </div>
-            </div>
+
+              <div className="form-grid-2">
+                <div className="form-field">
+                  <span className="form-label">Duration</span>
+                  <div
+                    role="group"
+                    aria-label="Session duration"
+                    style={{ display: "flex", gap: 8, flexWrap: "wrap" }}
+                  >
+                    {ALLOWED_DURATIONS.map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        className={`btn btn-sm tabular${
+                          logDuration === mins ? " btn-primary" : " btn-secondary"
+                        }`}
+                        aria-pressed={logDuration === mins}
+                        onClick={() => setLogDuration(mins)}
+                      >
+                        {mins} min
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="cal-log-rate" className="form-label">
+                    Rate Override ($/student)
+                  </label>
+                  <input
+                    id="cal-log-rate"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="input tabular"
+                    placeholder={
+                      logAutoRate > 0
+                        ? `Auto (${formatCurrency(logAutoRate)})`
+                        : "Auto"
+                    }
+                    value={logPriceOverride}
+                    onChange={(e) => setLogPriceOverride(e.target.value)}
+                  />
+                  <span className="form-hint">
+                    Leave blank for auto rate (1→$80, 2→$45, 3→$40, 4–5→$35,
+                    6+→$30/hr, prorated).
+                  </span>
+                </div>
+
+                <div className="form-field form-field-full">
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span className="form-label">Attendees</span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {(logModalEvent.classId !== null ||
+                        logModalEvent.studentId !== null) && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={selectEnrolledForLogEvent}
+                        >
+                          Select enrolled
+                        </button>
+                      )}
+                      {logStudentIds.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setLogStudentIds([])}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {orderedLogStudents.length === 0 ? (
+                    <p className="form-hint">No students on roster yet.</p>
+                  ) : (
+                    <div className="checkbox-grid">
+                      {orderedLogStudents.map((st) => {
+                        const checked = logStudentIds.includes(st.id);
+                        return (
+                          <label
+                            key={st.id}
+                            className={`checkbox-pill${
+                              checked ? " checkbox-pill-active" : ""
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleLogStudent(st.id)}
+                            />
+                            <span>{st.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div
+                className="form-actions"
+                style={{ justifyContent: "space-between" }}
+              >
+                <div>
+                  {logModalEvent.loggedSession && (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={submitting || deletingLogSession}
+                      onClick={() =>
+                        void handleDeleteLoggedSession(logModalEvent)
+                      }
+                    >
+                      {deletingLogSession ? "Removing…" : "Delete / Unlog"}
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setLogModalEvent(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={!dbReady || submitting || deletingLogSession}
+                  >
+                    {submitting
+                      ? "Saving…"
+                      : logModalEvent.loggedSession
+                        ? "Save Changes"
+                        : "Log Session"}
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -2348,7 +3810,7 @@ export default function CalendarClient({
                       const cls = classes.find((c) => String(c.id) === val);
                       if (cls && !irregTitle.trim()) {
                         setIrregTitle(cls.name);
-                        setIrregDuration(String(cls.duration));
+                        setIrregDuration(String(snapToAllowedDuration(cls.duration)));
                         setIrregLocation(cls.location);
                       }
                     }}
@@ -2407,18 +3869,20 @@ export default function CalendarClient({
 
                 <div className="form-field">
                   <label htmlFor="irreg-dur" className="form-label">
-                    Duration (min) *
+                    Duration *
                   </label>
-                  <input
+                  <select
                     id="irreg-dur"
-                    type="number"
-                    min={15}
-                    max={480}
-                    required
-                    className="input tabular"
+                    className="select tabular"
                     value={irregDuration}
                     onChange={(e) => setIrregDuration(e.target.value)}
-                  />
+                  >
+                    {ALLOWED_DURATIONS.map((mins) => (
+                      <option key={mins} value={String(mins)}>
+                        {mins} min
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="form-field">
@@ -2981,15 +4445,11 @@ export default function CalendarClient({
 
                 <div className="form-field">
                   <label htmlFor="c-dur" className="form-label">
-                    Duration (min) *
+                    Duration *
                   </label>
-                  <input
+                  <select
                     id="c-dur"
-                    type="number"
-                    min={15}
-                    max={480}
-                    required
-                    className="input tabular"
+                    className="select tabular"
                     value={classForm.duration}
                     onChange={(e) =>
                       setClassForm((prev) => ({
@@ -2997,7 +4457,13 @@ export default function CalendarClient({
                         duration: e.target.value,
                       }))
                     }
-                  />
+                  >
+                    {ALLOWED_DURATIONS.map((mins) => (
+                      <option key={mins} value={String(mins)}>
+                        {mins} min
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="form-field form-field-full">

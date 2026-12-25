@@ -1,18 +1,24 @@
+import { eq } from "drizzle-orm";
 import { connection, NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { sessions, sessionStudents } from "@/db/schema";
+import {
+  classes,
+  classSchedules,
+  scheduleOverrides,
+  sessions,
+  sessionStudents,
+} from "@/db/schema";
 import {
   databaseErrorResponse,
   ensureDatabaseConfigured,
   extractPgErrorCode,
   readJsonBody,
 } from "@/lib/api-utils";
-import { getEffectiveSessionRate } from "@/lib/billing";
 import {
-  getSessionsList,
-  verifyExistingClassIds,
-  verifyExistingStudentIds,
-} from "@/lib/data";
+  getEffectiveSessionDuration,
+  getEffectiveSessionRate,
+} from "@/lib/billing";
+import { getSessionsList, verifyExistingStudentIds } from "@/lib/data";
 import { sessionInputSchema } from "@/lib/validation";
 
 export async function GET() {
@@ -57,14 +63,60 @@ export async function POST(request: Request) {
 
   try {
     const db = getDb();
-    const [validClassIds, validStudentIds] = await Promise.all([
-      verifyExistingClassIds([parsed.data.classId]),
-      verifyExistingStudentIds(parsed.data.studentIds),
-    ]);
+    const [classRows, scheduleSlotRows, overrideRows, validStudentIds] =
+      await Promise.all([
+        typeof parsed.data.classId === "number"
+          ? db
+              .select({
+                id: classes.id,
+                duration: classes.duration,
+                name: classes.name,
+              })
+              .from(classes)
+              .where(eq(classes.id, parsed.data.classId))
+          : Promise.resolve([]),
+        typeof parsed.data.classScheduleId === "number"
+          ? db
+              .select({
+                id: classSchedules.id,
+                classId: classSchedules.classId,
+              })
+              .from(classSchedules)
+              .where(eq(classSchedules.id, parsed.data.classScheduleId))
+          : Promise.resolve([]),
+        typeof parsed.data.scheduleOverrideId === "number"
+          ? db
+              .select({
+                id: scheduleOverrides.id,
+                classId: scheduleOverrides.classId,
+                title: scheduleOverrides.title,
+                duration: scheduleOverrides.duration,
+              })
+              .from(scheduleOverrides)
+              .where(eq(scheduleOverrides.id, parsed.data.scheduleOverrideId))
+          : Promise.resolve([]),
+        verifyExistingStudentIds(parsed.data.studentIds),
+      ]);
 
-    if (validClassIds.length === 0) {
+    let classRow = classRows[0] ?? null;
+    const scheduleSlotRow = scheduleSlotRows[0] ?? null;
+    const overrideRow = overrideRows[0] ?? null;
+
+    if (typeof parsed.data.classId === "number" && !classRow) {
       return NextResponse.json(
         { error: "Selected class does not exist." },
+        { status: 400 }
+      );
+    }
+    if (typeof parsed.data.classScheduleId === "number" && !scheduleSlotRow) {
+      return NextResponse.json(
+        { error: "Referenced class schedule slot does not exist." },
+        { status: 400 }
+      );
+    }
+    if (typeof parsed.data.scheduleOverrideId === "number" && !overrideRow) {
+      return NextResponse.json(
+        { error: "Referenced calendar occurrence does not exist." },
         { status: 400 }
       );
     }
@@ -74,6 +126,33 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    const effectiveClassId = classRow?.id ?? overrideRow?.classId ?? null;
+    if (effectiveClassId !== null && !classRow) {
+      const [linkedClass] = await db
+        .select({
+          id: classes.id,
+          duration: classes.duration,
+          name: classes.name,
+        })
+        .from(classes)
+        .where(eq(classes.id, effectiveClassId));
+      classRow = linkedClass ?? null;
+    }
+
+    const durationToStore =
+      parsed.data.duration !== undefined && parsed.data.duration !== null
+        ? classRow && parsed.data.duration === classRow.duration
+          ? null
+          : parsed.data.duration
+        : !classRow
+          ? (overrideRow?.duration ?? 60)
+          : null;
+
+    const titleToStore =
+      effectiveClassId === null
+        ? (parsed.data.title ?? overrideRow?.title ?? "Irregular session")
+        : (parsed.data.title ?? null);
 
     const pricePerStudentValue =
       parsed.data.pricePerStudent !== undefined &&
@@ -85,8 +164,12 @@ export async function POST(request: Request) {
       const [row] = await tx
         .insert(sessions)
         .values({
-          classId: parsed.data.classId,
+          classId: effectiveClassId,
+          classScheduleId: scheduleSlotRow?.id ?? null,
+          scheduleOverrideId: overrideRow?.id ?? null,
+          title: titleToStore,
           datetime: new Date(parsed.data.datetime),
+          duration: durationToStore,
           pricePerStudent: pricePerStudentValue,
         })
         .returning();
@@ -103,6 +186,11 @@ export async function POST(request: Request) {
       return row;
     });
 
+    const durationOverride = created.duration ?? null;
+    const effectiveDuration = getEffectiveSessionDuration(
+      durationOverride,
+      classRow?.duration
+    );
     const priceOverride =
       created.pricePerStudent !== null && created.pricePerStudent !== undefined
         ? Number(created.pricePerStudent)
@@ -113,19 +201,32 @@ export async function POST(request: Request) {
         session: {
           id: created.id,
           classId: created.classId,
+          classScheduleId: created.classScheduleId ?? null,
+          scheduleOverrideId: created.scheduleOverrideId ?? null,
+          title: created.title ?? null,
           studentIds: validStudentIds,
           datetime: created.datetime.toISOString(),
+          durationOverride,
+          effectiveDuration,
           pricePerStudentOverride: priceOverride,
           effectiveRatePerStudent: getEffectiveSessionRate(
             validStudentIds.length,
-            priceOverride
+            priceOverride,
+            effectiveDuration
           ),
         },
       },
       { status: 201 }
     );
   } catch (err) {
-    if (extractPgErrorCode(err) === "23503") {
+    const pgCode = extractPgErrorCode(err);
+    if (pgCode === "23505") {
+      return NextResponse.json(
+        { error: "This calendar occurrence has already been logged." },
+        { status: 409 }
+      );
+    }
+    if (pgCode === "23503") {
       return NextResponse.json(
         { error: "Referenced class or student does not exist." },
         { status: 400 }

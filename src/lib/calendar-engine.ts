@@ -6,6 +6,7 @@ import {
   getPacificWeekStart,
   getPacificZoneAbbr,
   getWeekDates,
+  isoToPacificParts,
 } from "./pacific-time";
 import type {
   AvailabilityOverrideDto,
@@ -13,6 +14,7 @@ import type {
   CalendarDayDto,
   CalendarEventDto,
   CalendarGhostEventDto,
+  CalendarLoggedSessionDto,
   ClassDto,
   ClassLocation,
   ClassScheduleDto,
@@ -145,14 +147,37 @@ function formatCompactMovedLabel(date: string, startTime: string): string {
   return `${formatIsoDateWithWeekday(date)}, ${formatTime12h(startTime)}`;
 }
 
+export interface CalendarSessionMatchInput extends CalendarLoggedSessionDto {
+  classId: number | null;
+  classScheduleId: number | null;
+  scheduleOverrideId: number | null;
+}
+
+function toLoggedSessionDto(
+  session: CalendarSessionMatchInput
+): CalendarLoggedSessionDto {
+  return {
+    id: session.id,
+    datetime: session.datetime,
+    durationOverride: session.durationOverride,
+    effectiveDuration: session.effectiveDuration,
+    studentIds: session.studentIds,
+    students: session.students,
+    pricePerStudentOverride: session.pricePerStudentOverride,
+    effectiveRatePerStudent: session.effectiveRatePerStudent,
+  };
+}
+
 export interface ResolveWeekCalendarInput {
   weekStart: string;
   todayDate: string;
+  nowMinutesFromMidnight?: number;
   classes: ClassDto[];
   students: { id: number; name: string }[];
   scheduleOverrides: ScheduleOverrideDto[];
   availabilityRules: AvailabilityRuleDto[];
   availabilityOverrides: AvailabilityOverrideDto[];
+  sessions?: CalendarSessionMatchInput[];
   seriesCounts?: Map<string, number>;
   availabilitySeriesCounts?: Map<string, number>;
 }
@@ -257,6 +282,7 @@ export function resolveWeekCalendar(
               endMin,
               effectiveAvailability
             ),
+            loggedSession: null,
           });
           continue;
         }
@@ -288,26 +314,31 @@ export function resolveWeekCalendar(
           override.targetDate &&
           override.targetStartTime
         ) {
-          ghostEvents.push({
-            key: `ghost-moved-${override.id}`,
-            kind: "moved_away",
-            date: wd.date,
-            startTime: slot.startTime,
-            startMin,
-            endMin,
-            duration,
-            classId: cls.id,
-            className: cls.name,
-            classScheduleId: slot.id,
-            overrideId: override.id,
-            seriesId: override.seriesId,
-            seriesCount: sCount,
-            movedToLabel: formatCompactMovedLabel(
-              override.targetDate,
-              override.targetStartTime
-            ),
-            note: override.note,
-          });
+          const isSameSlot =
+            override.targetDate === wd.date &&
+            override.targetStartTime === slot.startTime;
+          if (!isSameSlot) {
+            ghostEvents.push({
+              key: `ghost-moved-${override.id}`,
+              kind: "moved_away",
+              date: wd.date,
+              startTime: slot.startTime,
+              startMin,
+              endMin,
+              duration,
+              classId: cls.id,
+              className: cls.name,
+              classScheduleId: slot.id,
+              overrideId: override.id,
+              seriesId: override.seriesId,
+              seriesCount: sCount,
+              movedToLabel: formatCompactMovedLabel(
+                override.targetDate,
+                override.targetStartTime
+              ),
+              note: override.note,
+            });
+          }
         }
       }
     }
@@ -331,8 +362,12 @@ export function resolveWeekCalendar(
         const endMin = Math.min(1440, startMin + duration);
         const location: ClassLocation = ov.location ?? cls?.location ?? "online";
         const title = ov.title ?? cls?.name ?? "Rescheduled Class";
-        const movedFromLabel =
-          ov.originalDate && linkedSlot?.slot
+        const isSameSlot =
+          ov.originalDate === wd.date &&
+          linkedSlot?.slot.startTime === ov.targetStartTime;
+        const movedFromLabel = isSameSlot
+          ? null
+          : ov.originalDate && linkedSlot?.slot
             ? formatCompactMovedLabel(ov.originalDate, linkedSlot.slot.startTime)
             : ov.originalDate
               ? formatIsoDateWithWeekday(ov.originalDate)
@@ -372,6 +407,7 @@ export function resolveWeekCalendar(
             endMin,
             effectiveAvailability
           ),
+          loggedSession: null,
         });
       } else if (ov.kind === "irregular") {
         const cls = ov.classId !== null ? classById.get(ov.classId) : undefined;
@@ -420,6 +456,7 @@ export function resolveWeekCalendar(
             endMin,
             effectiveAvailability
           ),
+          loggedSession: null,
         });
       }
     }
@@ -460,12 +497,98 @@ export function resolveWeekCalendar(
     };
   });
 
+  // 3-tier deterministic session matching (each session matches at most one event)
+  const inputSessions = input.sessions ?? [];
+  if (inputSessions.length > 0) {
+    const indexedSessions = inputSessions.map((session) => ({
+      session,
+      pacific: isoToPacificParts(session.datetime),
+    }));
+    const usedSessionIds = new Set<number>();
+    const allEvents: CalendarEventDto[] = [];
+    for (const day of days) {
+      for (const ev of day.events) {
+        allEvents.push(ev);
+      }
+    }
+
+    // Tier 1: Exact scheduleOverrideId link (rescheduled & irregular)
+    for (const ev of allEvents) {
+      if (ev.loggedSession !== null || ev.overrideId === null) continue;
+      const match = indexedSessions.find(
+        (item) =>
+          !usedSessionIds.has(item.session.id) &&
+          item.session.scheduleOverrideId === ev.overrideId
+      );
+      if (match) {
+        ev.loggedSession = toLoggedSessionDto(match.session);
+        usedSessionIds.add(match.session.id);
+      }
+    }
+
+    // Tier 2: classScheduleId + Pacific date (permanent & same-slot duration overrides)
+    for (const ev of allEvents) {
+      if (ev.loggedSession !== null || ev.classScheduleId === null) continue;
+      const candidates = indexedSessions.filter(
+        (item) =>
+          !usedSessionIds.has(item.session.id) &&
+          item.session.classScheduleId === ev.classScheduleId &&
+          item.pacific?.date === ev.date
+      );
+      if (candidates.length === 0) continue;
+      const exactTimeMatch = candidates.find(
+        (item) => item.pacific?.hhmm === ev.startTime
+      );
+      const chosen = exactTimeMatch ?? candidates[0];
+      ev.loggedSession = toLoggedSessionDto(chosen.session);
+      usedSessionIds.add(chosen.session.id);
+    }
+
+    // Tier 3a: Legacy/manual exact classId + Pacific date + startTime
+    for (const ev of allEvents) {
+      if (ev.loggedSession !== null || ev.classId === null) continue;
+      const match = indexedSessions.find(
+        (item) =>
+          !usedSessionIds.has(item.session.id) &&
+          item.session.classId === ev.classId &&
+          item.pacific?.date === ev.date &&
+          item.pacific?.hhmm === ev.startTime
+      );
+      if (match) {
+        ev.loggedSession = toLoggedSessionDto(match.session);
+        usedSessionIds.add(match.session.id);
+      }
+    }
+
+    // Tier 3b: Legacy/manual same-day classId + closest time in Pacific Time
+    for (const ev of allEvents) {
+      if (ev.loggedSession !== null || ev.classId === null) continue;
+      let best: (typeof indexedSessions)[number] | null = null;
+      let bestDiff = Number.POSITIVE_INFINITY;
+      for (const item of indexedSessions) {
+        if (usedSessionIds.has(item.session.id)) continue;
+        if (item.session.classId !== ev.classId) continue;
+        if (item.pacific?.date !== ev.date) continue;
+        const diff = Math.abs(item.pacific.minutesFromMidnight - ev.startMin);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          best = item;
+        }
+      }
+      if (best) {
+        ev.loggedSession = toLoggedSessionDto(best.session);
+        usedSessionIds.add(best.session.id);
+      }
+    }
+  }
+
   return {
     weekStart: normalizedStart,
     weekEnd,
     rangeLabel: formatWeekRangeLabel(normalizedStart, weekEnd),
     timezoneAbbr: getPacificZoneAbbr(normalizedStart),
     todayDate: input.todayDate,
+    nowMinutesFromMidnight: input.nowMinutesFromMidnight ?? 0,
     days,
   };
 }

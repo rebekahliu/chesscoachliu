@@ -460,8 +460,9 @@ export default function PaymentsClient({
           <div>
             <h2 className="card-title">{monthLabel} Student Summary</h2>
             <p className="card-subtitle">
-              Auto pricing: 1 → $80 · 2 → $45 · 3 → $40 · 4–5 → $35 · 6+ → $30
-              per student. Balances roll over month to month.
+              Auto pricing (per hr): 1 → $80 · 2 → $45 · 3 → $40 · 4–5 → $35 ·
+              6+ → $30 per student, prorated by session duration. Balances roll
+              over month to month.
             </p>
           </div>
           <div style={{ minWidth: 210 }}>

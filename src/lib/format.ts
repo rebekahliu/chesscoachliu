@@ -33,6 +33,7 @@ export function formatDateTime(isoDateTime: string | null): string {
   const date = new Date(isoDateTime);
   if (Number.isNaN(date.getTime())) return isoDateTime;
   return new Intl.DateTimeFormat("en-US", {
+    timeZone: PACIFIC_TIMEZONE,
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -176,30 +177,6 @@ export function formatClassSchedulesSummary(
     return a.startTime.localeCompare(b.startTime);
   });
   return sorted.map((s) => formatScheduleSlot(s)).join(", ");
-}
-
-export function getUsualSessionDateTimeInput(
-  slot: { dayOfWeek: number; startTime: string },
-  referenceDate: Date = new Date()
-): string {
-  const [hStr, mStr] = slot.startTime.split(":");
-  const hours = Number(hStr);
-  const minutes = Number(mStr);
-  const currentOffset = weekdayOrder(referenceDate.getDay());
-  const targetOffset = weekdayOrder(slot.dayOfWeek);
-  const date = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate() + (targetOffset - currentOffset),
-    Number.isNaN(hours) ? 12 : hours,
-    Number.isNaN(minutes) ? 0 : minutes,
-    0,
-    0
-  );
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
-    date.getDate()
-  )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export function formatProvisionalTag(

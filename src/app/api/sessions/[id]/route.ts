@@ -68,8 +68,12 @@ export async function PATCH(
       const updateValues: Partial<typeof sessions.$inferInsert> = {};
       if (parsed.data.classId !== undefined)
         updateValues.classId = parsed.data.classId;
+      if (parsed.data.title !== undefined)
+        updateValues.title = parsed.data.title;
       if (parsed.data.datetime !== undefined)
         updateValues.datetime = new Date(parsed.data.datetime);
+      if (parsed.data.duration !== undefined)
+        updateValues.duration = parsed.data.duration;
       if (parsed.data.pricePerStudent !== undefined)
         updateValues.pricePerStudent =
           parsed.data.pricePerStudent !== null
@@ -122,7 +126,9 @@ export async function PATCH(
         session: {
           id: updated.id,
           classId: updated.classId,
+          title: updated.title ?? null,
           datetime: updated.datetime.toISOString(),
+          durationOverride: updated.duration ?? null,
           pricePerStudentOverride: priceOverride,
         },
       },

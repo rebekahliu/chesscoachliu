@@ -26,18 +26,59 @@ export function roundMoney(amount: number): number {
   return fromCents(toCents(amount));
 }
 
-export function getTieredSessionRate(attendeeCount: number): number {
-  if (attendeeCount <= 0) return 0;
-  if (attendeeCount === 1) return 80;
-  if (attendeeCount === 2) return 45;
-  if (attendeeCount === 3) return 40;
-  if (attendeeCount <= 5) return 35;
-  return 30;
+export function getEffectiveSessionDuration(
+  sessionDurationOverride: number | null | undefined,
+  classDuration: number | null | undefined
+): number | null {
+  if (
+    sessionDurationOverride !== null &&
+    sessionDurationOverride !== undefined &&
+    Number.isFinite(sessionDurationOverride) &&
+    sessionDurationOverride > 0
+  ) {
+    return Math.round(sessionDurationOverride);
+  }
+  if (
+    classDuration !== null &&
+    classDuration !== undefined &&
+    Number.isFinite(classDuration) &&
+    classDuration > 0
+  ) {
+    return Math.round(classDuration);
+  }
+  return null;
+}
+
+export function getTieredSessionRate(
+  attendeeCount: number,
+  durationMinutes?: number | null
+): number {
+  let hourlyRate = 0;
+  if (attendeeCount <= 0) hourlyRate = 0;
+  else if (attendeeCount === 1) hourlyRate = 80;
+  else if (attendeeCount === 2) hourlyRate = 45;
+  else if (attendeeCount === 3) hourlyRate = 40;
+  else if (attendeeCount <= 5) hourlyRate = 35;
+  else hourlyRate = 30;
+
+  if (hourlyRate === 0) return 0;
+
+  if (
+    durationMinutes !== null &&
+    durationMinutes !== undefined &&
+    Number.isFinite(durationMinutes) &&
+    durationMinutes > 0
+  ) {
+    return roundMoney((hourlyRate * durationMinutes) / 60);
+  }
+
+  return hourlyRate;
 }
 
 export function getEffectiveSessionRate(
   attendeeCount: number,
-  priceOverride: number | null | undefined
+  priceOverride: number | null | undefined,
+  durationMinutes?: number | null
 ): number {
   if (
     priceOverride !== null &&
@@ -46,7 +87,7 @@ export function getEffectiveSessionRate(
   ) {
     return roundMoney(priceOverride);
   }
-  return getTieredSessionRate(attendeeCount);
+  return getTieredSessionRate(attendeeCount, durationMinutes);
 }
 
 export function getBalanceStatus(balance: number): BalanceStatus {
@@ -136,7 +177,9 @@ export interface ComputeBookkeepingInput {
   sessions: {
     id: number;
     classId: number | null;
+    title?: string | null;
     datetime: Date | string;
+    duration: number | null;
     pricePerStudent: number | null;
   }[];
   sessionAttendances: { sessionId: number; studentId: number }[];
@@ -239,15 +282,26 @@ export function computeMonthlyBookkeeping(
 
   // Process all sessions
   for (const s of input.sessions) {
+    const cls = s.classId !== null ? classById.get(s.classId) : undefined;
     const attendeeIds = attendeeIdsBySession.get(s.id) ?? [];
     const attendeeCount = attendeeIds.length;
+    const isCustomDuration =
+      s.duration !== null &&
+      s.duration !== undefined &&
+      Number.isFinite(s.duration) &&
+      s.duration > 0;
+    const effectiveDuration = getEffectiveSessionDuration(
+      isCustomDuration ? s.duration : null,
+      cls?.duration
+    );
     const isCustomRate =
       s.pricePerStudent !== null &&
       s.pricePerStudent !== undefined &&
       Number.isFinite(s.pricePerStudent);
     const effectiveRate = getEffectiveSessionRate(
       attendeeCount,
-      isCustomRate ? s.pricePerStudent : null
+      isCustomRate ? s.pricePerStudent : null,
+      effectiveDuration
     );
     const rateCents = toCents(effectiveRate);
     const sessionEarnedCents = rateCents * attendeeCount;
@@ -269,7 +323,6 @@ export function computeMonthlyBookkeeping(
         priorChargedCents.set(sid, (priorChargedCents.get(sid) ?? 0) + rateCents);
       }
     } else if (monthKey === selectedMonth) {
-      const cls = s.classId !== null ? classById.get(s.classId) : undefined;
       const isoDt = toIsoString(s.datetime);
       for (const sid of attendeeIds) {
         monthChargedCents.set(sid, (monthChargedCents.get(sid) ?? 0) + rateCents);
@@ -278,9 +331,11 @@ export function computeMonthlyBookkeeping(
           sessionId: s.id,
           datetime: isoDt,
           classId: s.classId,
-          className: cls?.name ?? null,
+          className: cls?.name ?? s.title ?? null,
           classLocation: cls?.location ?? null,
           classDuration: cls?.duration ?? null,
+          effectiveDuration,
+          isCustomDuration,
           attendeeCount,
           rate: effectiveRate,
           isCustomRate,

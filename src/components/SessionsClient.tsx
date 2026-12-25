@@ -2,19 +2,26 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import DbBanner from "@/components/DbBanner";
 import { getEffectiveSessionRate, getTieredSessionRate } from "@/lib/billing";
 import {
   formatClassSchedulesSummary,
   formatCurrency,
   formatDateTime,
-  formatScheduleSlot,
-  getUsualSessionDateTimeInput,
-  localDateTimeInputToIso,
-  toLocalDateTimeInputValue,
 } from "@/lib/format";
-import type { ClassDto, DatabaseStatus, SessionDto } from "@/lib/types";
+import {
+  isoToPacificDateTimeInput,
+  pacificLocalInputToIso,
+} from "@/lib/pacific-time";
+import {
+  ALLOWED_DURATIONS,
+  snapToAllowedDuration,
+  type AllowedDuration,
+  type ClassDto,
+  type DatabaseStatus,
+  type SessionDto,
+} from "@/lib/types";
 
 interface StudentOption {
   id: number;
@@ -27,8 +34,6 @@ interface Props {
   initialSessions: SessionDto[];
   classes: ClassDto[];
   students: StudentOption[];
-  initialClassId?: string;
-  initialDateTime?: string;
 }
 
 export default function SessionsClient({
@@ -36,34 +41,16 @@ export default function SessionsClient({
   initialSessions,
   classes,
   students,
-  initialClassId,
-  initialDateTime,
 }: Props) {
   const router = useRouter();
   const dbReady = dbStatus.status === "connected";
 
-  const matchedInitialClass = initialClassId
-    ? classes.find((c) => String(c.id) === initialClassId)
-    : undefined;
-  const defaultClass = matchedInitialClass ?? classes[0];
-  const validInitialDateTime =
-    initialDateTime && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(initialDateTime)
-      ? initialDateTime
-      : null;
-
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [classId, setClassId] = useState<string>(
-    defaultClass ? String(defaultClass.id) : ""
-  );
-  const [dateTime, setDateTime] = useState(
-    () => validInitialDateTime ?? toLocalDateTimeInputValue()
-  );
-  const [selectedStudentIds, setSelectedStudentIds] = useState<number[]>(() => {
-    if (!defaultClass) return [];
-    return students
-      .filter((s) => s.classIds.includes(defaultClass.id))
-      .map((s) => s.id);
-  });
+  const [editingSession, setEditingSession] = useState<SessionDto | null>(null);
+  const [classId, setClassId] = useState<string>("");
+  const [title, setTitle] = useState<string>("");
+  const [dateTime, setDateTime] = useState("");
+  const [duration, setDuration] = useState<AllowedDuration>(60);
+  const [selectedStudentIds, setSelectedStudentIds] = useState<number[]>([]);
   const [priceOverride, setPriceOverride] = useState("");
 
   const [filterClassId, setFilterClassId] = useState("all");
@@ -71,8 +58,10 @@ export default function SessionsClient({
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const selectedClass = classes.find((c) => String(c.id) === classId) ?? null;
+
   const trimmedOverride = priceOverride.trim();
   const parsedOverride =
     trimmedOverride === "" ? null : Number(trimmedOverride);
@@ -82,10 +71,11 @@ export default function SessionsClient({
     parsedOverride >= 0
       ? parsedOverride
       : null;
-  const autoRate = getTieredSessionRate(selectedStudentIds.length);
+  const autoRate = getTieredSessionRate(selectedStudentIds.length, duration);
   const previewRate = getEffectiveSessionRate(
     selectedStudentIds.length,
-    validOverride
+    validOverride,
+    duration
   );
 
   const filteredSessions = useMemo(() => {
@@ -103,19 +93,14 @@ export default function SessionsClient({
     });
   }, [initialSessions, filterClassId, filterStudentId]);
 
-  function handleClassChange(nextClassId: string) {
-    setClassId(nextClassId);
-    if (editingId === null) {
-      const numericId = Number(nextClassId);
-      if (numericId > 0) {
-        setSelectedStudentIds(
-          students.filter((s) => s.classIds.includes(numericId)).map((s) => s.id)
-        );
-      } else {
-        setSelectedStudentIds([]);
-      }
+  useEffect(() => {
+    if (!editingSession) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setEditingSession(null);
     }
-  }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editingSession]);
 
   function toggleStudent(studentId: number) {
     setSelectedStudentIds((prev) =>
@@ -135,9 +120,12 @@ export default function SessionsClient({
 
   function startEdit(session: SessionDto) {
     setError(null);
-    setEditingId(session.id);
+    setModalError(null);
+    setEditingSession(session);
     setClassId(session.classId !== null ? String(session.classId) : "");
-    setDateTime(toLocalDateTimeInputValue(session.datetime));
+    setTitle(session.title ?? "");
+    setDateTime(isoToPacificDateTimeInput(session.datetime));
+    setDuration(snapToAllowedDuration(session.effectiveDuration));
     setSelectedStudentIds([...session.studentIds]);
     setPriceOverride(
       session.pricePerStudentOverride !== null
@@ -146,64 +134,58 @@ export default function SessionsClient({
     );
   }
 
-  function resetForm() {
-    setError(null);
-    setEditingId(null);
-    const defaultCls = classes[0];
-    setClassId(defaultCls ? String(defaultCls.id) : "");
-    setDateTime(toLocalDateTimeInputValue());
-    setSelectedStudentIds(
-      defaultCls
-        ? students
-            .filter((s) => s.classIds.includes(defaultCls.id))
-            .map((s) => s.id)
-        : []
-    );
-    setPriceOverride("");
+  function closeModal() {
+    setModalError(null);
+    setEditingSession(null);
   }
 
-  async function handleSubmit(e: React.FormEvent) {
+  async function handleSubmitEdit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    if (!classId) {
-      setError("Please select a class (create one on the Calendar page first).");
-      return;
-    }
+    if (!editingSession) return;
+    setModalError(null);
 
     if (
       trimmedOverride !== "" &&
       (!Number.isFinite(Number(trimmedOverride)) || Number(trimmedOverride) < 0)
     ) {
-      setError("Rate override must be 0 or greater, or left blank for auto pricing.");
+      setModalError(
+        "Rate override must be 0 or greater, or left blank for auto pricing."
+      );
+      return;
+    }
+
+    if (!dateTime.trim()) {
+      setModalError("Date and time are required.");
       return;
     }
 
     setSaving(true);
     try {
+      const durationPayload =
+        selectedClass && duration === selectedClass.duration ? null : duration;
       const payload = {
-        classId: Number(classId),
+        classId: classId ? Number(classId) : null,
+        title: classId ? null : title.trim() || null,
         studentIds: selectedStudentIds,
-        datetime: localDateTimeInputToIso(dateTime),
+        datetime: pacificLocalInputToIso(dateTime),
+        duration: durationPayload,
         pricePerStudent:
           trimmedOverride === "" ? null : Number(trimmedOverride),
       };
-      const url =
-        editingId === null ? "/api/sessions" : `/api/sessions/${editingId}`;
-      const method = editingId === null ? "POST" : "PATCH";
-      const res = await fetch(url, {
-        method,
+      const res = await fetch(`/api/sessions/${editingSession.id}`, {
+        method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error ?? "Failed to save session.");
+        setModalError(data.error ?? "Failed to save session.");
         return;
       }
-      resetForm();
+      closeModal();
       router.refresh();
     } catch {
-      setError("Network error while saving session.");
+      setModalError("Network error while saving session.");
     } finally {
       setSaving(false);
     }
@@ -226,7 +208,7 @@ export default function SessionsClient({
         setError(data.error ?? "Failed to delete session.");
         return;
       }
-      if (editingId === session.id) resetForm();
+      if (editingSession?.id === session.id) closeModal();
       router.refresh();
     } catch {
       setError("Network error while deleting session.");
@@ -241,15 +223,23 @@ export default function SessionsClient({
         <div>
           <h1 className="page-title">Sessions</h1>
           <p className="page-subtitle">
-            Log manual coaching sessions and record which students attended.
+            Review logged coaching sessions, edit attendance or rates, or remove
+            entries. Log new sessions from the Calendar.
           </p>
         </div>
+        <Link href="/calendar" className="btn btn-primary btn-sm">
+          Log on Calendar →
+        </Link>
       </div>
 
       <DbBanner dbStatus={dbStatus} />
 
       {error && (
-        <div className="banner banner-err" role="alert" style={{ marginBottom: 0 }}>
+        <div
+          className="banner banner-err"
+          role="alert"
+          style={{ marginBottom: 0 }}
+        >
           <span>{error}</span>
           <button
             type="button"
@@ -260,214 +250,6 @@ export default function SessionsClient({
           </button>
         </div>
       )}
-
-      <section className="card card-padded">
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: 12,
-            marginBottom: 14,
-            flexWrap: "wrap",
-          }}
-        >
-          <h2 className="card-title">
-            {editingId === null ? "Log Manual Session" : "Edit Session"}
-          </h2>
-          {selectedClass && (
-            <span
-              className={`badge tabular ${
-                selectedStudentIds.length > selectedClass.capacity
-                  ? "badge-warn"
-                  : "badge-neutral"
-              }`}
-            >
-              {selectedStudentIds.length} / {selectedClass.capacity} attendees ·{" "}
-              {formatCurrency(previewRate)}/student
-              {validOverride !== null ? " (custom)" : " (auto)"}
-            </span>
-          )}
-        </div>
-
-        <form onSubmit={handleSubmit}>
-          <div className="form-grid-2">
-            <div className="form-field">
-              <label htmlFor="sess-class" className="form-label">
-                Class *
-              </label>
-              <select
-                id="sess-class"
-                className="select"
-                required
-                value={classId}
-                onChange={(e) => handleClassChange(e.target.value)}
-              >
-                <option value="">Select a class…</option>
-                {classes.map((cls) => (
-                  <option key={cls.id} value={String(cls.id)}>
-                    {cls.name} ({formatClassSchedulesSummary(cls.schedules)})
-                  </option>
-                ))}
-              </select>
-              {classes.length === 0 && (
-                <span className="form-hint">
-                  <Link
-                    href="/calendar#all-classes"
-                    style={{ color: "var(--accent)", textDecoration: "underline" }}
-                  >
-                    Create a class first
-                  </Link>{" "}
-                  before logging sessions.
-                </span>
-              )}
-            </div>
-
-            <div className="form-field">
-              <label htmlFor="sess-dt" className="form-label">
-                Date & Time *
-              </label>
-              <input
-                id="sess-dt"
-                type="datetime-local"
-                className="input tabular"
-                required
-                value={dateTime}
-                onChange={(e) => setDateTime(e.target.value)}
-              />
-              {selectedClass && selectedClass.schedules.length > 0 && (
-                <div className="usual-time-bar">
-                  <span className="usual-time-label">Use usual time:</span>
-                  {selectedClass.schedules.map((slot) => (
-                    <button
-                      key={slot.id}
-                      type="button"
-                      className="btn btn-secondary btn-sm tabular"
-                      onClick={() =>
-                        setDateTime(getUsualSessionDateTimeInput(slot))
-                      }
-                    >
-                      {formatScheduleSlot(slot)}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="form-field">
-              <label htmlFor="sess-rate" className="form-label">
-                Rate Override ($/student)
-              </label>
-              <input
-                id="sess-rate"
-                type="number"
-                step="0.01"
-                min="0"
-                className="input tabular"
-                placeholder={
-                  autoRate > 0 ? `Auto (${formatCurrency(autoRate)})` : "Auto"
-                }
-                value={priceOverride}
-                onChange={(e) => setPriceOverride(e.target.value)}
-              />
-              <span className="form-hint">
-                Auto: 1→$80, 2→$45, 3→$40, 4–5→$35, 6+→$30. Leave blank for
-                automatic pricing (use 0 for free makeup).
-              </span>
-            </div>
-
-            <div className="form-field form-field-full">
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  flexWrap: "wrap",
-                }}
-              >
-                <span className="form-label">Attendees</span>
-                <div style={{ display: "flex", gap: 6 }}>
-                  {selectedClass && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={selectEnrolledForClass}
-                    >
-                      Select enrolled
-                    </button>
-                  )}
-                  {selectedStudentIds.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => setSelectedStudentIds([])}
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-              </div>
-              {students.length === 0 ? (
-                <p className="form-hint">
-                  No students on roster yet.{" "}
-                  <Link
-                    href="/"
-                    style={{ color: "var(--accent)", textDecoration: "underline" }}
-                  >
-                    Add students
-                  </Link>{" "}
-                  to mark attendance.
-                </p>
-              ) : (
-                <div className="checkbox-grid">
-                  {students.map((st) => {
-                    const checked = selectedStudentIds.includes(st.id);
-                    return (
-                      <label
-                        key={st.id}
-                        className={`checkbox-pill${
-                          checked ? " checkbox-pill-active" : ""
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleStudent(st.id)}
-                        />
-                        <span>{st.name}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="form-actions">
-            {editingId !== null && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={resetForm}
-              >
-                Cancel Edit
-              </button>
-            )}
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={!dbReady || saving || classes.length === 0}
-            >
-              {saving
-                ? "Saving…"
-                : editingId === null
-                  ? "Log Session"
-                  : "Save Changes"}
-            </button>
-          </div>
-        </form>
-      </section>
 
       <div className="toolbar" style={{ marginBottom: 0 }}>
         <div style={{ minWidth: 200 }}>
@@ -519,17 +301,19 @@ export default function SessionsClient({
         {filteredSessions.length === 0 ? (
           <div className="empty-state">
             <div className="empty-state-title">No sessions logged</div>
-            <p className="empty-state-desc" style={{ marginBottom: 0 }}>
-              Use the form above to manually log a completed or scheduled
-              session with student attendance.
+            <p className="empty-state-desc">
+              Log completed sessions directly from the Weekly Calendar.
             </p>
+            <Link href="/calendar" className="btn btn-primary btn-sm">
+              Go to Calendar →
+            </Link>
           </div>
         ) : (
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Date / Time</th>
+                  <th>Date / Time (PT)</th>
                   <th>Class</th>
                   <th>Location / Duration</th>
                   <th>Students Attended</th>
@@ -542,10 +326,14 @@ export default function SessionsClient({
                   <tr key={sess.id}>
                     <td className="tabular">{formatDateTime(sess.datetime)}</td>
                     <td>
-                      <strong>{sess.className ?? "Deleted class"}</strong>
-                      {sess.classType && (
+                      <strong>
+                        {sess.className ?? sess.title ?? "Deleted class"}
+                      </strong>
+                      {sess.classType ? (
                         <span className="sub-text">{sess.classType}</span>
-                      )}
+                      ) : sess.classId === null && sess.title ? (
+                        <span className="sub-text">irregular</span>
+                      ) : null}
                     </td>
                     <td>
                       {sess.classLocation ? (
@@ -561,9 +349,19 @@ export default function SessionsClient({
                       ) : (
                         "—"
                       )}
-                      {sess.classDuration && (
+                      {sess.effectiveDuration && (
                         <span className="sub-text tabular">
-                          {sess.classDuration} min
+                          {sess.effectiveDuration} min
+                          {sess.durationOverride !== null &&
+                            sess.durationOverride !== sess.classDuration &&
+                            sess.classDuration !== null && (
+                              <span
+                                className="badge badge-brass badge-compact"
+                                style={{ marginLeft: 5 }}
+                              >
+                                custom
+                              </span>
+                            )}
                         </span>
                       )}
                     </td>
@@ -610,6 +408,7 @@ export default function SessionsClient({
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
+                          disabled={!dbReady}
                           onClick={() => startEdit(sess)}
                         >
                           Edit
@@ -617,7 +416,7 @@ export default function SessionsClient({
                         <button
                           type="button"
                           className="btn btn-danger btn-sm"
-                          disabled={deletingId === sess.id}
+                          disabled={!dbReady || deletingId === sess.id}
                           onClick={() => handleDelete(sess)}
                         >
                           {deletingId === sess.id ? "…" : "Delete"}
@@ -631,6 +430,255 @@ export default function SessionsClient({
           </div>
         )}
       </section>
+
+      {editingSession && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-session-modal-title"
+          onClick={closeModal}
+        >
+          <div
+            className="modal-panel"
+            style={{ maxWidth: 620 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div>
+                <h2 id="edit-session-modal-title" className="modal-title">
+                  Edit Session
+                </h2>
+                <div className="sub-text tabular">
+                  {editingSession.className ??
+                    editingSession.title ??
+                    "Deleted class"}{" "}
+                  · {formatDateTime(editingSession.datetime)}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={closeModal}
+              >
+                Close
+              </button>
+            </div>
+            <form
+              className="modal-body section-stack"
+              onSubmit={handleSubmitEdit}
+            >
+              {modalError && (
+                <div
+                  className="banner banner-err"
+                  role="alert"
+                  style={{ marginBottom: 0 }}
+                >
+                  <span>{modalError}</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setModalError(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              <div className="chips">
+                <span
+                  className={`badge tabular ${
+                    selectedClass &&
+                    selectedStudentIds.length > selectedClass.capacity
+                      ? "badge-warn"
+                      : "badge-neutral"
+                  }`}
+                >
+                  {selectedStudentIds.length}
+                  {selectedClass ? ` / ${selectedClass.capacity}` : ""} attendees
+                  · {duration} min · {formatCurrency(previewRate)}/student
+                  {validOverride !== null ? " (custom)" : " (auto)"}
+                </span>
+              </div>
+
+              <div className="form-grid-2">
+                <div className="form-field">
+                  <label htmlFor="edit-sess-class" className="form-label">
+                    Class
+                  </label>
+                  <select
+                    id="edit-sess-class"
+                    className="select"
+                    value={classId}
+                    onChange={(e) => setClassId(e.target.value)}
+                  >
+                    <option value="">None (ad-hoc / irregular)</option>
+                    {classes.map((cls) => (
+                      <option key={cls.id} value={String(cls.id)}>
+                        {cls.name} ({formatClassSchedulesSummary(cls.schedules)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="edit-sess-dt" className="form-label">
+                    Date &amp; Time (Pacific) *
+                  </label>
+                  <input
+                    id="edit-sess-dt"
+                    type="datetime-local"
+                    className="input tabular"
+                    required
+                    value={dateTime}
+                    onChange={(e) => setDateTime(e.target.value)}
+                  />
+                </div>
+
+                {!classId && (
+                  <div className="form-field form-field-full">
+                    <label htmlFor="edit-sess-title" className="form-label">
+                      Title
+                    </label>
+                    <input
+                      id="edit-sess-title"
+                      type="text"
+                      maxLength={120}
+                      className="input"
+                      placeholder="e.g. Makeup lesson / Private prep"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                    />
+                  </div>
+                )}
+
+                <div className="form-field">
+                  <label htmlFor="edit-sess-rate" className="form-label">
+                    Rate Override ($/student)
+                  </label>
+                  <input
+                    id="edit-sess-rate"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="input tabular"
+                    placeholder={
+                      autoRate > 0
+                        ? `Auto (${formatCurrency(autoRate)})`
+                        : "Auto"
+                    }
+                    value={priceOverride}
+                    onChange={(e) => setPriceOverride(e.target.value)}
+                  />
+                  <span className="form-hint">
+                    Leave blank for auto rate (1→$80, 2→$45, 3→$40, 4–5→$35,
+                    6+→$30/hr, prorated).
+                  </span>
+                </div>
+
+                <div className="form-field">
+                  <span className="form-label">Duration</span>
+                  <div
+                    role="group"
+                    aria-label="Session duration"
+                    style={{ display: "flex", gap: 8, flexWrap: "wrap" }}
+                  >
+                    {ALLOWED_DURATIONS.map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        className={`btn btn-sm tabular${
+                          duration === mins ? " btn-primary" : " btn-secondary"
+                        }`}
+                        aria-pressed={duration === mins}
+                        onClick={() => setDuration(mins)}
+                      >
+                        {mins} min
+                      </button>
+                    ))}
+                  </div>
+                  {selectedClass && (
+                    <span className="form-hint">
+                      Class default: {selectedClass.duration} min.
+                    </span>
+                  )}
+                </div>
+
+                <div className="form-field form-field-full">
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span className="form-label">Attendees</span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {selectedClass && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={selectEnrolledForClass}
+                        >
+                          Select enrolled
+                        </button>
+                      )}
+                      {selectedStudentIds.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setSelectedStudentIds([])}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="checkbox-grid">
+                    {students.map((st) => {
+                      const checked = selectedStudentIds.includes(st.id);
+                      return (
+                        <label
+                          key={st.id}
+                          className={`checkbox-pill${
+                            checked ? " checkbox-pill-active" : ""
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleStudent(st.id)}
+                          />
+                          <span>{st.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={closeModal}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={!dbReady || saving}
+                >
+                  {saving ? "Saving…" : "Save Changes"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
