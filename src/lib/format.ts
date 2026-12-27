@@ -293,3 +293,24 @@ export function getRatingRecencyTier(
   if (days <= 30) return "recent";
   return "older";
 }
+
+export function getSyncFreshnessTier(
+  isoDateTime: string | null | undefined,
+  nowMs: number
+): RatingRecencyTier | null {
+  if (!isoDateTime) return null;
+  const ts = Date.parse(isoDateTime);
+  if (Number.isNaN(ts)) return null;
+  const diffMs = Math.max(0, nowMs - ts);
+  if (diffMs <= 36 * 3_600_000) return "fresh";
+  if (diffMs <= 7 * 86_400_000) return "recent";
+  return "older";
+}
+
+export function formatShortSyncError(errorMessage: string): string {
+  const httpMatch = errorMessage.match(/HTTP\s+(\d{3})/i);
+  if (httpMatch) return `HTTP ${httpMatch[1]}`;
+  if (/invalid/i.test(errorMessage)) return "invalid ID";
+  if (/timeout|aborted/i.test(errorMessage)) return "timeout";
+  return "sync error";
+}

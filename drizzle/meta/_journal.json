@@ -71,6 +71,20 @@
       "when": 1798180126188,
       "tag": "0009_session_calendar_linking",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798356719630,
+      "tag": "0010_student_rating_sync_timestamps",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798356906672,
+      "tag": "0011_student_rating_sync_errors",
+      "breakpoints": true
     }
   ]
 }

@@ -526,6 +526,12 @@ export async function getStudentsSummary(): Promise<{
         gender,
         uscfId: s.uscfId,
         chessComId: s.chessComId,
+        uscfSyncedAt: s.uscfSyncedAt ? s.uscfSyncedAt.toISOString() : null,
+        chessComSyncedAt: s.chessComSyncedAt
+          ? s.chessComSyncedAt.toISOString()
+          : null,
+        uscfSyncError: s.uscfSyncError ?? null,
+        chessComSyncError: s.chessComSyncError ?? null,
         startDate: s.startDate,
         birthday: s.birthday,
         classIds: enrolledRefs.map((r) => r.id),
@@ -767,6 +773,14 @@ export async function getStudentDetail(id: number): Promise<{
         gender: (student.gender as StudentGender | null) ?? null,
         uscfId: student.uscfId,
         chessComId: student.chessComId,
+        uscfSyncedAt: student.uscfSyncedAt
+          ? student.uscfSyncedAt.toISOString()
+          : null,
+        chessComSyncedAt: student.chessComSyncedAt
+          ? student.chessComSyncedAt.toISOString()
+          : null,
+        uscfSyncError: student.uscfSyncError ?? null,
+        chessComSyncError: student.chessComSyncError ?? null,
         startDate: student.startDate,
         birthday: student.birthday,
         classIds: enrolledClasses.map((c) => c.id),

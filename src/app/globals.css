@@ -1294,6 +1294,48 @@ code {
   background: var(--status-warn);
 }
 
+.rating-sync-warn {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--status-warn);
+  background: var(--status-warn-bg);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.rating-sync-err {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--status-err);
+  background: var(--status-err-bg);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.sync-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.sync-status-bar .sync-status-note {
+  margin-top: 0;
+}
+
 .sync-status-note {
   display: inline-flex;
   align-items: center;
@@ -1322,6 +1364,60 @@ code {
 
 .sync-status-dot-older {
   background: var(--status-warn);
+}
+
+.sync-status-dot-err {
+  background: var(--status-err);
+}
+
+.sync-error-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid rgba(168, 42, 36, 0.25);
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--status-err);
+  background: var(--status-err-bg);
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+
+.sync-error-pill:hover {
+  filter: brightness(0.96);
+}
+
+.sync-error-panel {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid rgba(168, 42, 36, 0.25);
+  border-radius: var(--radius-md);
+  background: var(--status-err-bg);
+  color: var(--status-err);
+  font-size: 0.84rem;
+}
+
+.sync-error-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.sync-error-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sync-error-list a {
+  color: var(--status-err);
+  font-weight: 600;
+  text-decoration: underline;
 }
 
 .rating-profile-link {
@@ -1871,6 +1967,106 @@ code {
   color: var(--ink-primary);
 }
 
+.cal-day-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cal-day-cancel-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  line-height: 1;
+  transition: background-color 0.12s ease, color 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.cal-day-cancel-btn:hover:not(:disabled),
+.cal-day-cancel-btn:focus-visible {
+  background: var(--status-err-bg);
+  color: var(--status-err);
+  border-color: #e2a8a4;
+  outline: none;
+}
+
+.cal-day-cancel-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cal-day-restore-btn {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px dashed #e2a8a4;
+  background: var(--status-err-bg);
+  color: var(--status-err);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.cal-day-restore-btn:hover:not(:disabled),
+.cal-day-restore-btn:focus-visible {
+  background: #f6dada;
+  border-color: var(--status-err);
+  outline: none;
+}
+
+.cal-day-restore-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cal-cancel-day-preview {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated, var(--bg-surface));
+}
+
+.cal-cancel-day-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.cal-cancel-day-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--ink-primary);
+}
+
+.cal-cancel-day-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.cal-cancel-day-checkbox input[type="checkbox"] {
+  margin-top: 2px;
+}
+
 .cal-day-col-unavail {
   background: repeating-linear-gradient(
     -45deg,
@@ -2210,6 +2406,10 @@ code {
 
 .cal-week-grid .cal-event-has-log .week-event-meta {
   padding-right: 22px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .cal-week-grid .cal-event-compact.cal-event-has-log .cal-event-inline {
@@ -2430,6 +2630,14 @@ code {
   gap: 8px;
   flex-wrap: wrap;
   font-size: 0.85rem;
+}
+
+.cal-student-link {
+  text-decoration: none;
+}
+
+.cal-student-link:hover {
+  text-decoration: underline;
 }
 
 .cal-summary-grid {

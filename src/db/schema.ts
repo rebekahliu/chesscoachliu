@@ -20,6 +20,10 @@ export const students = pgTable("students", {
   gender: text("gender"),
   uscfId: text("uscf_id"),
   chessComId: text("chess_com_id"),
+  uscfSyncedAt: timestamp("uscf_synced_at", { withTimezone: true }),
+  chessComSyncedAt: timestamp("chess_com_synced_at", { withTimezone: true }),
+  uscfSyncError: text("uscf_sync_error"),
+  chessComSyncError: text("chess_com_sync_error"),
   startDate: date("start_date"),
   birthday: date("birthday"),
   createdAt: timestamp("created_at", { withTimezone: true })

@@ -89,6 +89,36 @@ export async function PATCH(
       if (parsed.data.birthday !== undefined)
         updateValues.birthday = parsed.data.birthday;
 
+      if (
+        parsed.data.uscfId !== undefined ||
+        parsed.data.chessComId !== undefined
+      ) {
+        const [existing] = await tx
+          .select({
+            uscfId: students.uscfId,
+            chessComId: students.chessComId,
+          })
+          .from(students)
+          .where(eq(students.id, id));
+        if (!existing) {
+          return null;
+        }
+        if (
+          parsed.data.uscfId !== undefined &&
+          parsed.data.uscfId !== existing.uscfId
+        ) {
+          updateValues.uscfSyncedAt = null;
+          updateValues.uscfSyncError = null;
+        }
+        if (
+          parsed.data.chessComId !== undefined &&
+          parsed.data.chessComId !== existing.chessComId
+        ) {
+          updateValues.chessComSyncedAt = null;
+          updateValues.chessComSyncError = null;
+        }
+      }
+
       let row;
       if (Object.keys(updateValues).length > 0) {
         const [res] = await tx

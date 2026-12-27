@@ -536,3 +536,31 @@ export const availabilityOverrideCreateSchema = z
   .refine((data) => timeToMinutes(data.endTime) > timeToMinutes(data.startTime), {
     message: "End time must be after start time.",
   });
+
+export const cancelDaySchema = z.object({
+  date: requiredIsoDateSchema("Date"),
+  note: nullableTrimmedString(300, "Note"),
+  blockAvailability: z.boolean().optional().default(false),
+});
+
+const scheduleOverrideUndoRowSchema = z.object({
+  seriesId: z.string().nullable().optional(),
+  kind: z.enum(["reschedule", "irregular"]),
+  classId: z.number().int().positive().nullable().optional(),
+  classScheduleId: z.number().int().positive().nullable().optional(),
+  studentId: z.number().int().positive().nullable().optional(),
+  title: nullableTrimmedString(120, "Title"),
+  location: z.enum(CLASS_LOCATIONS).nullable().optional(),
+  originalDate: requiredIsoDateSchema("Original date").nullable().optional(),
+  targetDate: requiredIsoDateSchema("Target date").nullable().optional(),
+  targetStartTime: hhmmStartTimeSchema.nullable().optional(),
+  duration: nullableAllowedDurationSchema,
+  note: nullableTrimmedString(300, "Note"),
+});
+
+export const cancelDayUndoSchema = z.object({
+  createdCancelIds: z.array(z.number().int().positive()).default([]),
+  replacedReschedules: z.array(scheduleOverrideUndoRowSchema).default([]),
+  deletedIrregulars: z.array(scheduleOverrideUndoRowSchema).default([]),
+  createdAvailabilityOverrideId: z.number().int().positive().nullable().optional(),
+});

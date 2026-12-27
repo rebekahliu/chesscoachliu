@@ -20,8 +20,10 @@ import {
   formatGenderLabel,
   formatPacificDateTime,
   formatProvisionalTag,
+  formatShortSyncError,
   formatSupplementMonth,
   getRatingRecencyTier,
+  getSyncFreshnessTier,
   localDateTimeInputToIso,
   toLocalDateTimeInputValue,
 } from "@/lib/format";
@@ -736,6 +738,98 @@ export default function StudentDetailClient({
                 USCF live, monthly official supplements, and chess.com Rapid
                 history
               </p>
+              {(student.uscfId || student.chessComId) &&
+                (() => {
+                  const formatAgeAgo = (iso: string) => {
+                    const age = formatCompactRelativeAge(iso, nowMs);
+                    return age === null
+                      ? ""
+                      : age === "now"
+                        ? "just now"
+                        : `${age} ago`;
+                  };
+                  const uscfTier = student.uscfSyncError
+                    ? "err"
+                    : student.uscfSyncedAt
+                      ? (getSyncFreshnessTier(student.uscfSyncedAt, nowMs) ??
+                        "older")
+                      : "older";
+                  const chessComTier = student.chessComSyncError
+                    ? "err"
+                    : student.chessComSyncedAt
+                      ? (getSyncFreshnessTier(
+                          student.chessComSyncedAt,
+                          nowMs
+                        ) ?? "older")
+                      : "older";
+                  const uscfText = [
+                    student.uscfSyncedAt
+                      ? `USCF synced ${formatAgeAgo(student.uscfSyncedAt)}`
+                      : "USCF not synced yet",
+                    student.uscfSyncError
+                      ? `error (${formatShortSyncError(student.uscfSyncError)})`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  const chessComText = [
+                    student.chessComSyncedAt
+                      ? `chess.com synced ${formatAgeAgo(student.chessComSyncedAt)}`
+                      : "chess.com not synced yet",
+                    student.chessComSyncError
+                      ? `error (${formatShortSyncError(student.chessComSyncError)})`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+
+                  return (
+                    <div className="sync-status-bar tabular">
+                      {student.uscfId && (
+                        <span
+                          className="sync-status-note"
+                          title={[
+                            student.uscfSyncedAt
+                              ? `USCF synced: ${formatPacificDateTime(student.uscfSyncedAt)}`
+                              : "USCF has not been synced yet",
+                            student.uscfSyncError
+                              ? `Error: ${student.uscfSyncError}`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        >
+                          <span
+                            className={`sync-status-dot sync-status-dot-${uscfTier}`}
+                            aria-hidden="true"
+                          />
+                          <span>{uscfText}</span>
+                        </span>
+                      )}
+                      {student.chessComId && (
+                        <span
+                          className="sync-status-note"
+                          title={[
+                            student.chessComSyncedAt
+                              ? `chess.com synced: ${formatPacificDateTime(student.chessComSyncedAt)}`
+                              : "chess.com has not been synced yet",
+                            student.chessComSyncError
+                              ? `Error: ${student.chessComSyncError}`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        >
+                          <span
+                            className={`sync-status-dot sync-status-dot-${chessComTier}`}
+                            aria-hidden="true"
+                          />
+                          <span>{chessComText}</span>
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
             </div>
             <div
               style={{
@@ -749,9 +843,21 @@ export default function StudentDetailClient({
                 <span
                   className="badge badge-green"
                   title={
-                    latestUscfCurrent
-                      ? `Last changed: ${formatPacificDateTime(latestUscfCurrent.recordedAt)}`
-                      : undefined
+                    [
+                      latestUscfCurrent
+                        ? `Last changed: ${formatPacificDateTime(latestUscfCurrent.recordedAt)}`
+                        : null,
+                      student.uscfId
+                        ? student.uscfSyncedAt
+                          ? `Last synced: ${formatPacificDateTime(student.uscfSyncedAt)}`
+                          : "Not synced yet"
+                        : null,
+                      student.uscfSyncError
+                        ? `Sync error: ${student.uscfSyncError}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || undefined
                   }
                 >
                   USCF Live:{" "}
@@ -772,7 +878,19 @@ export default function StudentDetailClient({
                 {latestUscfOfficial && (
                   <span
                     className="badge badge-brass"
-                    title={`Last changed: ${formatPacificDateTime(latestUscfOfficial.recordedAt)}`}
+                    title={[
+                      `Last changed: ${formatPacificDateTime(latestUscfOfficial.recordedAt)}`,
+                      student.uscfId
+                        ? student.uscfSyncedAt
+                          ? `Last synced: ${formatPacificDateTime(student.uscfSyncedAt)}`
+                          : "Not synced yet"
+                        : null,
+                      student.uscfSyncError
+                        ? `Sync error: ${student.uscfSyncError}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   >
                     Official: {latestUscfOfficial.rating}
                     {formatSupplementMonth(latestUscfOfficial.supplementDate)
@@ -785,7 +903,19 @@ export default function StudentDetailClient({
                 {upcomingUscfOfficial && (
                   <span
                     className="badge badge-neutral"
-                    title={`Last changed: ${formatPacificDateTime(upcomingUscfOfficial.recordedAt)}`}
+                    title={[
+                      `Last changed: ${formatPacificDateTime(upcomingUscfOfficial.recordedAt)}`,
+                      student.uscfId
+                        ? student.uscfSyncedAt
+                          ? `Last synced: ${formatPacificDateTime(student.uscfSyncedAt)}`
+                          : "Not synced yet"
+                        : null,
+                      student.uscfSyncError
+                        ? `Sync error: ${student.uscfSyncError}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   >
                     Upcoming: {upcomingUscfOfficial.rating}
                     {formatSupplementMonth(upcomingUscfOfficial.supplementDate)
@@ -798,9 +928,21 @@ export default function StudentDetailClient({
                 <span
                   className="badge badge-info"
                   title={
-                    latestChessComSnapshot
-                      ? `Last changed: ${formatPacificDateTime(latestChessComSnapshot.recordedAt)}`
-                      : undefined
+                    [
+                      latestChessComSnapshot
+                        ? `Last changed: ${formatPacificDateTime(latestChessComSnapshot.recordedAt)}`
+                        : null,
+                      student.chessComId
+                        ? student.chessComSyncedAt
+                          ? `Last synced: ${formatPacificDateTime(student.chessComSyncedAt)}`
+                          : "Not synced yet"
+                        : null,
+                      student.chessComSyncError
+                        ? `Sync error: ${student.chessComSyncError}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || undefined
                   }
                 >
                   chess.com Rapid: {latestChessCom ?? "—"}
@@ -818,6 +960,25 @@ export default function StudentDetailClient({
               )}
             </div>
           </div>
+          {(student.uscfSyncError || student.chessComSyncError) && (
+            <div
+              className="banner banner-err"
+              style={{ margin: "12px 16px 0", flexDirection: "column", alignItems: "flex-start", gap: 4 }}
+              role="alert"
+            >
+              {student.uscfSyncError && (
+                <span>
+                  <strong>USCF sync error:</strong> {student.uscfSyncError}
+                </span>
+              )}
+              {student.chessComSyncError && (
+                <span>
+                  <strong>chess.com sync error:</strong>{" "}
+                  {student.chessComSyncError}
+                </span>
+              )}
+            </div>
+          )}
           {syncMessage && (
             <div
               className={`banner ${

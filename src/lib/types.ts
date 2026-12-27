@@ -284,6 +284,10 @@ export interface StudentSummaryDto {
   gender: StudentGender | null;
   uscfId: string | null;
   chessComId: string | null;
+  uscfSyncedAt: string | null;
+  chessComSyncedAt: string | null;
+  uscfSyncError: string | null;
+  chessComSyncError: string | null;
   startDate: string | null;
   birthday: string | null;
   classIds: number[];
@@ -306,6 +310,10 @@ export interface StudentDetailDto {
   gender: StudentGender | null;
   uscfId: string | null;
   chessComId: string | null;
+  uscfSyncedAt: string | null;
+  chessComSyncedAt: string | null;
+  uscfSyncError: string | null;
+  chessComSyncError: string | null;
   startDate: string | null;
   birthday: string | null;
   classIds: number[];

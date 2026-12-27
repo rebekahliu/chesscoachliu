@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DbBanner from "@/components/DbBanner";
 import { getEffectiveSessionRate, getTieredSessionRate } from "@/lib/billing";
@@ -8,7 +9,6 @@ import {
   formatDurationShort,
   formatScheduleSlot,
   formatTime12h,
-  formatTimeRange,
   minutesToHHMM,
   timeToMinutes,
 } from "@/lib/format";
@@ -35,6 +35,7 @@ import {
   type ClassDto,
   type ClassLocation,
   type DatabaseStatus,
+  type RefItem,
   type TimeIntervalDto,
   type WeekCalendarDto,
 } from "@/lib/types";
@@ -84,6 +85,13 @@ interface ToastState {
   undoLabel?: string;
   onUndo?: () => Promise<void> | void;
   durationMs: number;
+}
+
+interface CancelDayUndoPayload {
+  createdCancelIds: number[];
+  replacedReschedules: Record<string, unknown>[];
+  deletedIrregulars: Record<string, unknown>[];
+  createdAvailabilityOverrideId: number | null;
 }
 
 interface RuleDraft {
@@ -138,6 +146,13 @@ function formatIntervalRange(startTime: string, endTime: string): string {
     return `${s.slice(0, -3)} – ${e}`;
   }
   return `${s} – ${e}`;
+}
+
+function formatStartWithDuration(
+  startTime: string,
+  durationMinutes: number
+): string {
+  return `${formatTime12h(startTime)} · ${formatDurationShort(durationMinutes)}`;
 }
 
 function previewRepeatedDates(startDate: string, weeks: number): string {
@@ -343,6 +358,12 @@ export default function CalendarClient({
   const [availExRepeatWeeks, setAvailExRepeatWeeks] = useState("1");
   const [availExNote, setAvailExNote] = useState("");
 
+  // Cancel all classes in a day modal state
+  const [cancelDayOpen, setCancelDayOpen] = useState(false);
+  const [cancelDayDate, setCancelDayDate] = useState(initialCalendar.todayDate);
+  const [cancelDayNote, setCancelDayNote] = useState("");
+  const [cancelDayBlockAvail, setCancelDayBlockAvail] = useState(false);
+
   // Weekly recurring availability rules modal state
   const [hoursModalOpen, setHoursModalOpen] = useState(false);
   const [rulesDraft, setRulesDraft] = useState<RuleDraft[]>([]);
@@ -488,6 +509,47 @@ export default function CalendarClient({
   const refreshCurrentWeek = useCallback(async () => {
     await loadWeek(calendar.weekStart, false);
   }, [calendar.weekStart, loadWeek]);
+
+  // Memoized student lookups for scheduled / logged counts and modal roster
+  const { studentsByClassId, studentById } = useMemo(() => {
+    const byClass = new Map<number, RefItem[]>();
+    const byId = new Map<number, RefItem>();
+    for (const s of students) {
+      const ref: RefItem = { id: s.id, name: s.name };
+      byId.set(s.id, ref);
+      for (const cid of s.classIds) {
+        const list = byClass.get(cid);
+        if (list) list.push(ref);
+        else byClass.set(cid, [ref]);
+      }
+    }
+    for (const list of byClass.values()) {
+      list.sort((a, b) => a.name.localeCompare(b.name));
+    }
+    return { studentsByClassId: byClass, studentById: byId };
+  }, [students]);
+
+  const getScheduledStudents = useCallback(
+    (ev: CalendarEventDto): RefItem[] => {
+      const map = new Map<number, RefItem>();
+      if (ev.classId !== null) {
+        for (const st of studentsByClassId.get(ev.classId) ?? []) {
+          map.set(st.id, st);
+        }
+      }
+      if (ev.studentId !== null) {
+        const st = studentById.get(ev.studentId) ?? {
+          id: ev.studentId,
+          name: ev.studentName ?? "Student",
+        };
+        map.set(st.id, st);
+      }
+      return Array.from(map.values()).sort((a, b) =>
+        a.name.localeCompare(b.name)
+      );
+    },
+    [studentsByClassId, studentById]
+  );
 
   // Compute grid hours and positioned events
   const {
@@ -844,6 +906,15 @@ export default function CalendarClient({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [logModalEvent]);
 
+  useEffect(() => {
+    if (!cancelDayOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setCancelDayOpen(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cancelDayOpen]);
+
   function openIrregularModal(defaults?: {
     date?: string;
     startTime?: string;
@@ -898,6 +969,134 @@ export default function CalendarClient({
     setAvailExRepeatWeeks("1");
     setAvailExNote("");
     setAvailExOpen(true);
+  }
+
+  function openCancelDayModal(date?: string) {
+    setError(null);
+    setSelectedEvent(null);
+    setSlotAction(null);
+    setCancelDayDate(
+      date ?? (isNowInWeek ? nowPacific.date : calendar.weekStart)
+    );
+    setCancelDayNote("");
+    setCancelDayBlockAvail(false);
+    setCancelDayOpen(true);
+  }
+
+  async function handleUndoCancelDay(
+    undo: CancelDayUndoPayload,
+    date: string
+  ) {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/schedule-overrides/cancel-day", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(undo),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to undo day cancellation.");
+        return;
+      }
+      showToast(`Restored classes for ${formatIsoDateShort(date)}`);
+      await refreshCurrentWeek();
+    } catch {
+      setError("Network error while undoing day cancellation.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSubmitCancelDay(e: React.FormEvent) {
+    e.preventDefault();
+    if (!cancelDayDate) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const targetDate = cancelDayDate;
+      const blockedDay = cancelDayBlockAvail;
+      const res = await fetch("/api/schedule-overrides/cancel-day", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date: targetDate,
+          note: cancelDayNote.trim() || null,
+          blockAvailability: blockedDay,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to cancel classes for the day.");
+        return;
+      }
+      const cancelledCount = Number(data.cancelledCount ?? 0);
+      const skippedLoggedCount = Number(data.skippedLoggedCount ?? 0);
+      const undoPayload = data.undo as CancelDayUndoPayload | undefined;
+      const parts: string[] = [];
+      if (cancelledCount > 0) {
+        parts.push(
+          `Cancelled ${cancelledCount} class${cancelledCount === 1 ? "" : "es"} on ${formatIsoDateShort(targetDate)}`
+        );
+      } else {
+        parts.push(`No unlogged classes cancelled on ${formatIsoDateShort(targetDate)}`);
+      }
+      if (blockedDay) parts.push("day marked unavailable");
+      if (skippedLoggedCount > 0) {
+        parts.push(
+          `${skippedLoggedCount} logged kept`
+        );
+      }
+      const canUndo =
+        Boolean(undoPayload) &&
+        (undoPayload!.createdCancelIds.length > 0 ||
+          undoPayload!.replacedReschedules.length > 0 ||
+          undoPayload!.deletedIrregulars.length > 0 ||
+          undoPayload!.createdAvailabilityOverrideId !== null);
+      setCancelDayOpen(false);
+      setSubmitting(false);
+      showToast(
+        parts.join(" · "),
+        canUndo && undoPayload
+          ? {
+              undoLabel: "Undo",
+              onUndo: () => handleUndoCancelDay(undoPayload, targetDate),
+            }
+          : undefined
+      );
+      await refreshCurrentWeek();
+    } catch {
+      setError("Network error while cancelling day's classes.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRestoreCancelledDay(date: string) {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/schedule-overrides/cancel-day?date=${encodeURIComponent(date)}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to restore cancelled classes.");
+        return;
+      }
+      const restoredCount = Number(data.restoredCount ?? 0);
+      setCancelDayOpen(false);
+      showToast(
+        `Restored ${restoredCount} cancelled class${restoredCount === 1 ? "" : "es"} on ${formatIsoDateShort(date)}`
+      );
+      await refreshCurrentWeek();
+    } catch {
+      setError("Network error while restoring cancelled classes.");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function openWeeklyHoursModal() {
@@ -2002,6 +2201,14 @@ export default function CalendarClient({
           <button
             type="button"
             className="btn btn-secondary btn-sm"
+            disabled={!dbReady}
+            onClick={() => openCancelDayModal()}
+          >
+            Cancel Day
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
             onClick={handleCopyOpenSlots}
           >
             Copy Open Slots
@@ -2209,6 +2416,12 @@ export default function CalendarClient({
               </div>
               {calendar.days.map((day) => {
                 const count = (positionedByDate.get(day.date) ?? []).length;
+                const cancellableCount = day.events.filter(
+                  (ev) => ev.loggedSession === null
+                ).length;
+                const cancelledCount = day.ghostEvents.filter(
+                  (g) => g.kind === "cancelled"
+                ).length;
                 return (
                   <div
                     key={day.date}
@@ -2222,9 +2435,46 @@ export default function CalendarClient({
                         {day.dateLabel}
                       </span>
                     </div>
-                    {count > 0 && (
-                      <span className="week-day-count tabular">{count}</span>
-                    )}
+                    <div className="cal-day-head-right">
+                      {count > 0 && (
+                        <span className="week-day-count tabular">{count}</span>
+                      )}
+                      {dbReady && cancelledCount > 0 && (
+                        <button
+                          type="button"
+                          className="cal-day-restore-btn tabular"
+                          disabled={submitting}
+                          title={`${cancelledCount} cancelled on ${day.shortDay} ${day.dateLabel} — click to restore or manage`}
+                          aria-label={`Manage ${cancelledCount} cancelled classes on ${day.shortDay} ${day.dateLabel}`}
+                          onClick={() => openCancelDayModal(day.date)}
+                        >
+                          ↺ {cancelledCount}
+                        </button>
+                      )}
+                      {dbReady && cancellableCount > 0 && (
+                        <button
+                          type="button"
+                          className="cal-day-cancel-btn"
+                          disabled={submitting}
+                          title={`Cancel all ${cancellableCount} classes on ${day.shortDay} ${day.dateLabel}`}
+                          aria-label={`Cancel all classes on ${day.shortDay} ${day.dateLabel}`}
+                          onClick={() => openCancelDayModal(day.date)}
+                        >
+                          <svg
+                            width="10"
+                            height="10"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M4 4l8 8M12 4l-8 8" />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -2410,7 +2660,7 @@ export default function CalendarClient({
                       );
                       const widthPct = 100 / ev.colCount;
                       const leftPct = ev.colIndex * widthPct;
-                      const timeLabel = formatTimeRange(
+                      const timeLabel = formatStartWithDuration(
                         ev.startTime,
                         displayDuration
                       );
@@ -2426,15 +2676,40 @@ export default function CalendarClient({
                       const isFuture =
                         visualState === "future-available" ||
                         visualState === "future-full";
+                      const scheduledStudents = getScheduledStudents(ev);
+                      const scheduledCount = scheduledStudents.length;
+                      const loggedStudents = ev.loggedSession?.students ?? null;
+                      const loggedCount = loggedStudents
+                        ? loggedStudents.length
+                        : null;
+                      const studentSummaryTooltip = isLogged
+                        ? ` · ${loggedCount} logged${
+                            loggedStudents!.length > 0
+                              ? `: ${loggedStudents!.map((s) => s.name).join(", ")}`
+                              : ""
+                          }`
+                        : ` · ${scheduledCount} scheduled${
+                            scheduledStudents.length > 0
+                              ? `: ${scheduledStudents.map((s) => s.name).join(", ")}`
+                              : ""
+                          }`;
                       const statusTitleSuffix = isLogged
-                        ? ` · Logged (${ev.loggedSession!.students.length} attended)`
+                        ? studentSummaryTooltip
                         : visualState === "past-unlogged"
-                          ? " · Not logged"
+                          ? ` · Not logged${studentSummaryTooltip}`
                           : visualState === "future-full"
-                            ? ev.capacity !== null && ev.enrolledCount !== null
-                              ? ` · Full (${ev.enrolledCount}/${ev.capacity})`
-                              : " · Booked"
-                            : ` · Available (${ev.enrolledCount}/${ev.capacity})`;
+                            ? ev.capacity !== null
+                              ? ` · Full (${scheduledCount}/${ev.capacity})${
+                                  scheduledStudents.length > 0
+                                    ? `: ${scheduledStudents.map((s) => s.name).join(", ")}`
+                                    : ""
+                                }`
+                              : ` · Booked${studentSummaryTooltip}`
+                            : ` · Available (${scheduledCount}/${ev.capacity})${
+                                scheduledStudents.length > 0
+                                  ? `: ${scheduledStudents.map((s) => s.name).join(", ")}`
+                                  : ""
+                              }`;
 
                       return (
                         <div
@@ -2561,7 +2836,25 @@ export default function CalendarClient({
                                   {ev.title}
                                 </span>
                                 <span className="week-event-time tabular">
-                                  {formatTime12h(ev.startTime)}
+                                  {formatStartWithDuration(
+                                    ev.startTime,
+                                    displayDuration
+                                  )}
+                                </span>
+                                <span
+                                  className={`cal-pill tabular ${
+                                    isLogged
+                                      ? "cal-pill-logged"
+                                      : visualState === "past-unlogged"
+                                        ? "cal-pill-unlogged"
+                                        : visualState === "future-full"
+                                          ? "cal-pill-full"
+                                          : "cal-pill-cap"
+                                  }`}
+                                >
+                                  {isLogged
+                                    ? String(loggedCount)
+                                    : String(scheduledCount)}
                                 </span>
                               </div>
                             ) : (
@@ -2571,18 +2864,21 @@ export default function CalendarClient({
                                     {timeLabel}
                                   </span>
                                   {visualState === "past-unlogged" && (
-                                    <span className="cal-pill cal-pill-unlogged">
-                                      Not logged
+                                    <span className="cal-pill cal-pill-unlogged tabular">
+                                      {ev.capacity !== null
+                                        ? `${scheduledCount}/${ev.capacity}`
+                                        : String(scheduledCount)}
                                     </span>
                                   )}
                                   {visualState === "past-logged" && (
-                                    <span className="cal-pill cal-pill-logged">
-                                      Logged
+                                    <span className="cal-pill cal-pill-logged tabular">
+                                      {ev.capacity !== null
+                                        ? `${loggedCount}/${ev.capacity}`
+                                        : String(loggedCount)}
                                     </span>
                                   )}
                                   {isFuture &&
-                                    ev.capacity !== null &&
-                                    ev.enrolledCount !== null && (
+                                    ev.capacity !== null && (
                                       <span
                                         className={`cal-pill tabular ${
                                           visualState === "future-full"
@@ -2591,8 +2887,8 @@ export default function CalendarClient({
                                         }`}
                                       >
                                         {visualState === "future-full"
-                                          ? `Full ${ev.enrolledCount}/${ev.capacity}`
-                                          : `${ev.enrolledCount}/${ev.capacity}`}
+                                          ? `Full ${scheduledCount}/${ev.capacity}`
+                                          : `${scheduledCount}/${ev.capacity}`}
                                       </span>
                                     )}
                                   {isFuture &&
@@ -2627,17 +2923,19 @@ export default function CalendarClient({
                                 <div className="week-event-title">
                                   {ev.title}
                                 </div>
-                                {heightPx >= 66 && (
+                                {heightPx >= 54 && (
                                   <div className="week-event-meta">
                                     {isLogged
-                                      ? `✓ ${ev.loggedSession!.students.length} attended`
-                                      : ev.source === "rescheduled" &&
+                                      ? `${loggedCount} ${loggedCount === 1 ? "student" : "students"}`
+                                      : `${scheduledCount} ${scheduledCount === 1 ? "student" : "students"}${
+                                          ev.source === "rescheduled" &&
                                           ev.movedFromLabel
-                                        ? `from ${ev.movedFromLabel}`
-                                        : ev.source === "irregular" &&
-                                            ev.studentName
-                                          ? ev.studentName
-                                          : `${ev.classType ?? "class"} · ${ev.location}`}
+                                            ? " · moved"
+                                            : ev.source === "irregular" &&
+                                                ev.studentName
+                                              ? ` · ${ev.studentName}`
+                                              : ""
+                                        }`}
                                   </div>
                                 )}
                               </>
@@ -2699,7 +2997,7 @@ export default function CalendarClient({
                           30,
                           (dragState.ev.duration / 60) * HOUR_HEIGHT - 2
                         );
-                        const previewTimeLabel = formatTimeRange(
+                        const previewTimeLabel = formatStartWithDuration(
                           dragState.previewStartTime,
                           dragState.ev.duration
                         );
@@ -3059,7 +3357,7 @@ export default function CalendarClient({
                 <h2 className="modal-title">{selectedEvent.title}</h2>
                 <div className="sub-text tabular">
                   {formatIsoDateWithWeekday(selectedEvent.date)} ·{" "}
-                  {formatTimeRange(
+                  {formatStartWithDuration(
                     selectedEvent.startTime,
                     selectedEvent.duration
                   )}{" "}
@@ -3082,6 +3380,8 @@ export default function CalendarClient({
                     nowPacific.date,
                     nowPacific.minutesFromMidnight
                   );
+                  const selectedScheduledCount =
+                    getScheduledStudents(selectedEvent).length;
                   if (st === "past-logged") {
                     return (
                       <span className="badge badge-green">
@@ -3091,21 +3391,24 @@ export default function CalendarClient({
                     );
                   }
                   if (st === "past-unlogged") {
-                    return <span className="badge badge-err">Not logged</span>;
+                    return (
+                      <span className="badge badge-err tabular">
+                        Not logged · {selectedScheduledCount} scheduled
+                      </span>
+                    );
                   }
                   if (st === "future-full") {
                     return (
                       <span className="badge badge-brass tabular">
-                        {selectedEvent.capacity !== null &&
-                        selectedEvent.enrolledCount !== null
-                          ? `Full (${selectedEvent.enrolledCount}/${selectedEvent.capacity})`
+                        {selectedEvent.capacity !== null
+                          ? `Full (${selectedScheduledCount}/${selectedEvent.capacity})`
                           : "Booked"}
                       </span>
                     );
                   }
                   return (
                     <span className="badge badge-info tabular">
-                      Open spots ({selectedEvent.enrolledCount}/
+                      Open spots ({selectedScheduledCount}/
                       {selectedEvent.capacity})
                     </span>
                   );
@@ -3137,56 +3440,127 @@ export default function CalendarClient({
                 )}
               </div>
 
-              {selectedEvent.loggedSession && (
-                <div className="cal-logged-summary">
-                  <div className="cal-logged-summary-row">
-                    <strong>Logged session details</strong>
-                    <span className="tabular sub-text">
-                      {selectedEvent.loggedSession.effectiveDuration ??
-                        selectedEvent.duration}{" "}
-                      min ·{" "}
-                      {formatCurrency(
-                        selectedEvent.loggedSession.effectiveRatePerStudent
-                      )}
-                      /student
-                      {selectedEvent.loggedSession.pricePerStudentOverride !==
-                      null
-                        ? " (custom)"
-                        : " (auto)"}
-                      {selectedEvent.loggedSession.students.length > 0
-                        ? ` · ${formatCurrency(
-                            selectedEvent.loggedSession
-                              .effectiveRatePerStudent *
-                              selectedEvent.loggedSession.students.length
-                          )} total`
-                        : ""}
-                    </span>
-                  </div>
-                  {selectedEvent.loggedSession.students.length > 0 ? (
-                    <div className="chips" style={{ marginTop: 6 }}>
-                      {selectedEvent.loggedSession.students.map((st) => (
-                        <span key={st.id} className="badge badge-green">
-                          {st.name}
+              {(() => {
+                const selectedScheduledStudents =
+                  getScheduledStudents(selectedEvent);
+                if (selectedEvent.loggedSession) {
+                  const loggedSet = new Set(
+                    selectedEvent.loggedSession.studentIds
+                  );
+                  const absentStudents = selectedScheduledStudents.filter(
+                    (st) => !loggedSet.has(st.id)
+                  );
+                  return (
+                    <div className="cal-logged-summary">
+                      <div className="cal-logged-summary-row">
+                        <strong>
+                          Logged Students (
+                          {selectedEvent.loggedSession.students.length})
+                        </strong>
+                        <span className="tabular sub-text">
+                          {selectedEvent.loggedSession.effectiveDuration ??
+                            selectedEvent.duration}{" "}
+                          min ·{" "}
+                          {formatCurrency(
+                            selectedEvent.loggedSession.effectiveRatePerStudent
+                          )}
+                          /student
+                          {selectedEvent.loggedSession
+                            .pricePerStudentOverride !== null
+                            ? " (custom)"
+                            : " (auto)"}
+                          {selectedEvent.loggedSession.students.length > 0
+                            ? ` · ${formatCurrency(
+                                selectedEvent.loggedSession
+                                  .effectiveRatePerStudent *
+                                  selectedEvent.loggedSession.students.length
+                              )} total`
+                            : ""}
                         </span>
-                      ))}
+                      </div>
+                      {selectedEvent.loggedSession.students.length > 0 ? (
+                        <div className="chips" style={{ marginTop: 6 }}>
+                          {selectedEvent.loggedSession.students.map((st) => (
+                            <Link
+                              key={st.id}
+                              href={`/students/${st.id}`}
+                              className="badge badge-green cal-student-link"
+                            >
+                              {st.name}
+                            </Link>
+                          ))}
+                        </div>
+                      ) : (
+                        <span
+                          className="sub-text"
+                          style={{ marginTop: 4, display: "block" }}
+                        >
+                          No attendees recorded
+                        </span>
+                      )}
+                      {absentStudents.length > 0 && (
+                        <>
+                          <div
+                            className="sub-text"
+                            style={{ marginTop: 8, fontSize: "0.78rem" }}
+                          >
+                            Scheduled (not logged):
+                          </div>
+                          <div className="chips" style={{ marginTop: 4 }}>
+                            {absentStudents.map((st) => (
+                              <Link
+                                key={st.id}
+                                href={`/students/${st.id}`}
+                                className="badge badge-neutral cal-student-link"
+                              >
+                                {st.name}
+                              </Link>
+                            ))}
+                          </div>
+                        </>
+                      )}
                     </div>
-                  ) : (
-                    <span className="sub-text" style={{ marginTop: 4 }}>
-                      No attendees recorded
-                    </span>
-                  )}
-                </div>
-              )}
+                  );
+                }
+
+                return (
+                  <div className="cal-logged-summary">
+                    <div className="cal-logged-summary-row">
+                      <strong>Scheduled Students</strong>
+                      <span className="tabular sub-text">
+                        {selectedEvent.capacity !== null
+                          ? `${selectedScheduledStudents.length} / ${selectedEvent.capacity} enrolled`
+                          : `${selectedScheduledStudents.length} ${selectedScheduledStudents.length === 1 ? "student" : "students"}`}
+                      </span>
+                    </div>
+                    {selectedScheduledStudents.length > 0 ? (
+                      <div className="chips" style={{ marginTop: 6 }}>
+                        {selectedScheduledStudents.map((st) => (
+                          <Link
+                            key={st.id}
+                            href={`/students/${st.id}`}
+                            className="badge badge-info cal-student-link"
+                          >
+                            {st.name}
+                          </Link>
+                        ))}
+                      </div>
+                    ) : (
+                      <span
+                        className="sub-text"
+                        style={{ marginTop: 4, display: "block" }}
+                      >
+                        No students scheduled for this class yet.
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
 
               {selectedEvent.movedFromLabel && (
                 <p className="sub-text">
                   Moved from <strong>{selectedEvent.movedFromLabel}</strong>.
                   The original slot is automatically shown as open.
-                </p>
-              )}
-              {selectedEvent.studentName && (
-                <p className="sub-text">
-                  Student: <strong>{selectedEvent.studentName}</strong>
                 </p>
               )}
               {selectedEvent.note && (
@@ -3241,7 +3615,7 @@ export default function CalendarClient({
                       </button>
                       <button
                         type="button"
-                        className="btn btn-secondary btn-sm"
+                        className="btn btn-danger btn-sm"
                         onClick={() => setEventMode("cancel")}
                       >
                         Cancel Occurrence
@@ -3566,7 +3940,12 @@ export default function CalendarClient({
                   <strong>
                     {formatIsoDateWithWeekday(logModalEvent.date)}
                   </strong>{" "}
-                  · {formatTimeRange(logModalEvent.startTime, logDuration)} (
+                  ·{" "}
+                  {formatStartWithDuration(
+                    logModalEvent.startTime,
+                    logDuration
+                  )}{" "}
+                  (
                   {calendar.timezoneAbbr})
                 </div>
                 <div className="cal-log-time-sub">
@@ -4582,6 +4961,234 @@ export default function CalendarClient({
           </div>
         </div>
       )}
+
+      {/* Cancel All Classes on a Day Modal */}
+      {cancelDayOpen &&
+        (() => {
+          const selectedDayData =
+            calendar.days.find((d) => d.date === cancelDayDate) ?? null;
+          const previewCancellable = selectedDayData
+            ? selectedDayData.events.filter((ev) => ev.loggedSession === null)
+            : [];
+          const previewLogged = selectedDayData
+            ? selectedDayData.events.filter((ev) => ev.loggedSession !== null)
+            : [];
+          const previewCancelled = selectedDayData
+            ? selectedDayData.ghostEvents.filter((g) => g.kind === "cancelled")
+            : [];
+          const submitDisabled =
+            !dbReady ||
+            submitting ||
+            !cancelDayDate ||
+            (selectedDayData !== null &&
+              previewCancellable.length === 0 &&
+              !cancelDayBlockAvail);
+
+          return (
+            <div
+              className="modal-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="cancel-day-modal-title"
+              onClick={() => setCancelDayOpen(false)}
+            >
+              <div
+                className="modal-panel"
+                style={{ maxWidth: 500 }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="modal-header">
+                  <div>
+                    <h2 id="cancel-day-modal-title" className="modal-title">
+                      Cancel All Classes on a Day
+                    </h2>
+                    <div className="sub-text">
+                      Cancel every unlogged class on the selected date in one step.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setCancelDayOpen(false)}
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="modal-body section-stack">
+                  <form
+                    onSubmit={handleSubmitCancelDay}
+                    className="section-stack"
+                  >
+                    <div className="form-field">
+                      <label htmlFor="cancel-day-date" className="form-label">
+                        Date ({calendar.timezoneAbbr}) *
+                      </label>
+                      <input
+                        id="cancel-day-date"
+                        type="date"
+                        required
+                        className="input tabular"
+                        value={cancelDayDate}
+                        onChange={(e) => setCancelDayDate(e.target.value)}
+                      />
+                    </div>
+
+                    {selectedDayData ? (
+                      <div className="cal-cancel-day-preview">
+                        <div className="week-unscheduled-label">
+                          {formatIsoDateWithWeekday(cancelDayDate)} ·{" "}
+                          {previewCancellable.length} unlogged class
+                          {previewCancellable.length === 1 ? "" : "es"}
+                        </div>
+                        {previewCancellable.length === 0 ? (
+                          <p className="sub-text" style={{ margin: 0 }}>
+                            No unlogged classes scheduled on this day.
+                          </p>
+                        ) : (
+                          <div className="cal-cancel-day-list">
+                            {previewCancellable.map((ev) => (
+                              <div key={ev.key} className="cal-cancel-day-item">
+                                <span className="tabular sub-text">
+                                  {formatTime12h(ev.startTime)}
+                                </span>
+                                <strong>{ev.title}</strong>
+                                {ev.source === "irregular" && (
+                                  <span className="badge badge-neutral">
+                                    irregular
+                                  </span>
+                                )}
+                                {ev.source === "rescheduled" && (
+                                  <span className="badge badge-brass">
+                                    moved
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {previewLogged.length > 0 && (
+                          <p
+                            className="form-hint"
+                            style={{ margin: "6px 0 0" }}
+                          >
+                            {previewLogged.length} already-logged session
+                            {previewLogged.length === 1 ? "" : "s"} will be
+                            kept untouched.
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="form-hint" style={{ margin: 0 }}>
+                        All unlogged classes scheduled on{" "}
+                        <strong>
+                          {formatIsoDateWithWeekday(cancelDayDate)}
+                        </strong>{" "}
+                        will be cancelled (already-logged sessions will be
+                        kept).
+                      </p>
+                    )}
+
+                    <div className="form-field">
+                      <label htmlFor="cancel-day-note" className="form-label">
+                        Note (optional)
+                      </label>
+                      <input
+                        id="cancel-day-note"
+                        type="text"
+                        className="input"
+                        placeholder="e.g. Holiday, travel, sick day"
+                        value={cancelDayNote}
+                        onChange={(e) => setCancelDayNote(e.target.value)}
+                      />
+                    </div>
+
+                    <label className="cal-cancel-day-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={cancelDayBlockAvail}
+                        onChange={(e) =>
+                          setCancelDayBlockAvail(e.target.checked)
+                        }
+                      />
+                      <span>
+                        Also mark this entire day unavailable (blocks open
+                        coaching hours)
+                      </span>
+                    </label>
+
+                    <div className="form-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => setCancelDayOpen(false)}
+                      >
+                        Close
+                      </button>
+                      <button
+                        type="submit"
+                        className="btn btn-danger"
+                        disabled={submitDisabled}
+                      >
+                        {submitting
+                          ? "Cancelling…"
+                          : selectedDayData
+                            ? previewCancellable.length > 0
+                              ? `Cancel All ${previewCancellable.length} Class${previewCancellable.length === 1 ? "" : "es"}`
+                              : "Block Day Unavailable"
+                            : "Cancel Day's Classes"}
+                      </button>
+                    </div>
+                  </form>
+
+                  {previewCancelled.length > 0 && (
+                    <div className="cal-ex-list-wrap">
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          flexWrap: "wrap",
+                          marginBottom: 8,
+                        }}
+                      >
+                        <div className="week-unscheduled-label" style={{ margin: 0 }}>
+                          Cancelled on {formatIsoDateShort(cancelDayDate)} (
+                          {previewCancelled.length})
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={submitting}
+                          onClick={() =>
+                            void handleRestoreCancelledDay(cancelDayDate)
+                          }
+                        >
+                          Restore All {previewCancelled.length} Cancelled
+                        </button>
+                      </div>
+                      <div className="cal-cancel-day-list">
+                        {previewCancelled.map((g) => (
+                          <div key={g.key} className="cal-cancel-day-item">
+                            <span className="tabular sub-text">
+                              {formatTime12h(g.startTime)}
+                            </span>
+                            <span style={{ textDecoration: "line-through" }}>
+                              {g.className}
+                            </span>
+                            {g.note && (
+                              <span className="sub-text">· {g.note}</span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 }

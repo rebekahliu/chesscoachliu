@@ -162,6 +162,7 @@ export async function syncRatings(options?: {
     let chessComRapidRating: number | null = null;
     let uscfError: string | undefined;
     let chessComError: string | undefined;
+    const studentSyncUpdate: Partial<typeof students.$inferInsert> = {};
 
     if (student.uscfId) {
       try {
@@ -268,10 +269,14 @@ export async function syncRatings(options?: {
             updatedCount++;
           }
         }
+
+        studentSyncUpdate.uscfSyncedAt = now;
+        studentSyncUpdate.uscfSyncError = null;
       } catch (err) {
         uscfErrorCount++;
         uscfError =
           err instanceof Error ? err.message : "Failed to fetch USCF ratings.";
+        studentSyncUpdate.uscfSyncError = uscfError;
         console.error(
           `[ratings-sync] provider=uscf trigger=${trigger} execution=${options?.executionId ?? "manual"} studentId=${student.id} uscfId=${student.uscfId}: ${uscfError}`
         );
@@ -303,16 +308,27 @@ export async function syncRatings(options?: {
             insertedCount++;
           }
         }
+
+        studentSyncUpdate.chessComSyncedAt = now;
+        studentSyncUpdate.chessComSyncError = null;
       } catch (err) {
         chessComErrorCount++;
         chessComError =
           err instanceof Error
             ? err.message
             : "Failed to fetch chess.com Rapid rating.";
+        studentSyncUpdate.chessComSyncError = chessComError;
         console.error(
           `[ratings-sync] provider=chesscom trigger=${trigger} execution=${options?.executionId ?? "manual"} studentId=${student.id} chessComId=${student.chessComId}: ${chessComError}`
         );
       }
+    }
+
+    if (Object.keys(studentSyncUpdate).length > 0) {
+      await db
+        .update(students)
+        .set(studentSyncUpdate)
+        .where(eq(students.id, student.id));
     }
 
     const attemptedCount =
