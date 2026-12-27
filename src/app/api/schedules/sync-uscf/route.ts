@@ -16,6 +16,6 @@ export const POST = handleSchedule(async (metadata) => {
   });
 
   console.log(
-    `[sync-ratings] execution=${metadata.executionId} scheduledAt=${metadata.scheduledAt.toISOString()} students=${summary.totalStudents} ok=${summary.succeeded} failed=${summary.failed} inserted=${summary.inserted} updated=${summary.updated}`
+    `[sync-ratings] execution=${metadata.executionId} scheduledAt=${metadata.scheduledAt.toISOString()} students=${summary.totalStudents} ok=${summary.succeeded} failed=${summary.failed} inserted=${summary.inserted} updated=${summary.updated} uscfApiCalls=${summary.uscfApiCalls ?? 0} officialFetched=${summary.officialSupplementsFetched ?? 0} standingsFetched=${summary.standingsFetched ?? 0}`
   );
 });

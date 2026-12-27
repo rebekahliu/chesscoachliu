@@ -9,14 +9,25 @@ import {
   type StandingRow,
 } from "@/db/schema";
 import { fetchChessComRapidRating } from "./chesscom-sync";
+import { getCurrentPacificTime } from "./pacific-time";
 import type { RatingSyncResultDto, RatingSyncStudentResult } from "./types";
 import {
+  getUscfMonthlySchedule,
+  resolveOfficialCycleToRecord,
+  shouldFetchUscfOfficialSupplements,
+  shouldFetchUscfStandings,
+  type UscfOfficialFetchDecision,
+} from "./uscf-schedule";
+import {
+  createUscfRateLimitState,
+  fetchLatestUscfTopReportDate,
   fetchUscfPlayerRatings,
   type ParsedUscfOfficialRating,
   type ParsedUscfRating,
 } from "./uscf-sync";
 
-const INTER_STUDENT_USCF_DELAY_MS = 400;
+const INTER_STUDENT_USCF_LIGHT_DELAY_MS = 300;
+const INTER_STUDENT_USCF_HEAVY_DELAY_MS = 500;
 const INTER_STUDENT_CHESSCOM_DELAY_MS = 200;
 
 function sleep(ms: number): Promise<void> {
@@ -33,12 +44,18 @@ function sameRatingMeta(row: RatingRow, next: ParsedUscfRating): boolean {
 
 export async function syncRatings(options?: {
   studentId?: number;
+  status?: "active" | "inactive";
   executionId?: string;
   trigger?: "schedule" | "manual";
 }): Promise<RatingSyncResultDto> {
   const startedAt = performance.now();
+  const nowRun = new Date();
+  const todayIso = getCurrentPacificTime(nowRun).date;
+  const schedule = getUscfMonthlySchedule(nowRun);
   const trigger = options?.trigger ?? "manual";
-  const syncedAt = new Date().toISOString();
+  const targetStatus = options?.status ?? "active";
+  const forceMonthly = options?.studentId !== undefined;
+  const syncedAt = nowRun.toISOString();
 
   const db = getDb();
   const query =
@@ -50,6 +67,9 @@ export async function syncRatings(options?: {
             isActive: students.isActive,
             uscfId: students.uscfId,
             chessComId: students.chessComId,
+            uscfOfficialSyncedCycle: students.uscfOfficialSyncedCycle,
+            uscfStandingsSyncedReportDate:
+              students.uscfStandingsSyncedReportDate,
           })
           .from(students)
           .where(eq(students.id, options.studentId))
@@ -60,13 +80,21 @@ export async function syncRatings(options?: {
             isActive: students.isActive,
             uscfId: students.uscfId,
             chessComId: students.chessComId,
+            uscfOfficialSyncedCycle: students.uscfOfficialSyncedCycle,
+            uscfStandingsSyncedReportDate:
+              students.uscfStandingsSyncedReportDate,
           })
           .from(students)
           .where(
-            or(
-              isNotNull(students.uscfId),
-              and(eq(students.isActive, true), isNotNull(students.chessComId))
-            )
+            targetStatus === "inactive"
+              ? and(eq(students.isActive, false), isNotNull(students.uscfId))
+              : and(
+                  eq(students.isActive, true),
+                  or(
+                    isNotNull(students.uscfId),
+                    isNotNull(students.chessComId)
+                  )
+                )
           );
 
   const candidateStudents = await query;
@@ -77,6 +105,8 @@ export async function syncRatings(options?: {
       isActive: s.isActive,
       uscfId: s.uscfId?.trim() || null,
       chessComId: s.chessComId?.trim() || null,
+      uscfOfficialSyncedCycle: s.uscfOfficialSyncedCycle ?? null,
+      uscfStandingsSyncedReportDate: s.uscfStandingsSyncedReportDate ?? null,
     }))
     .filter((s) => s.uscfId !== null || (s.isActive && s.chessComId !== null));
 
@@ -89,6 +119,7 @@ export async function syncRatings(options?: {
     );
     metric("ratings_sync.students_processed", 0, { trigger });
     metric("ratings_sync.ratings_written", 0, { trigger });
+    metric("ratings_sync.uscf_api_calls", 0, { trigger });
     metric("ratings_sync.provider_errors", 0, { trigger, provider: "uscf" });
     metric("ratings_sync.provider_errors", 0, {
       trigger,
@@ -103,6 +134,9 @@ export async function syncRatings(options?: {
       inserted: 0,
       updated: 0,
       unchanged: 0,
+      officialSupplementsFetched: 0,
+      standingsFetched: 0,
+      uscfApiCalls: 0,
       results: [],
     };
   }
@@ -135,6 +169,23 @@ export async function syncRatings(options?: {
     standingsByStudent.set(row.studentId, list);
   }
 
+  const rateLimitState = createUscfRateLimitState();
+  let knownPublishedUpcomingCycle = existingRows.some(
+    (r) =>
+      r.source === "USCF Official" &&
+      r.supplementDate !== null &&
+      r.supplementDate >= schedule.nextSupplementMonth
+  );
+
+  const hasAnyUscfStudent = targetStudents.some((s) => s.uscfId !== null);
+  let uscfApiCallsTotal = 0;
+  let latestPublishedTopReportDate: string | null = null;
+  if (hasAnyUscfStudent) {
+    latestPublishedTopReportDate =
+      await fetchLatestUscfTopReportDate(rateLimitState);
+    uscfApiCallsTotal++;
+  }
+
   const results: RatingSyncStudentResult[] = [];
   let succeeded = 0;
   let failed = 0;
@@ -145,16 +196,23 @@ export async function syncRatings(options?: {
   let unchanged = 0;
   let uscfErrorCount = 0;
   let chessComErrorCount = 0;
+  let officialSupplementsFetchedCount = 0;
+  let standingsFetchedCount = 0;
+  let prevUscfApiCalls = 0;
 
   for (let i = 0; i < targetStudents.length; i++) {
     const student = targetStudents[i];
     if (i > 0) {
-      const prevHadUscf = Boolean(targetStudents[i - 1]?.uscfId);
-      await sleep(
-        prevHadUscf ? INTER_STUDENT_USCF_DELAY_MS : INTER_STUDENT_CHESSCOM_DELAY_MS
-      );
+      const delayMs =
+        prevUscfApiCalls === 0
+          ? INTER_STUDENT_CHESSCOM_DELAY_MS
+          : prevUscfApiCalls === 1
+            ? INTER_STUDENT_USCF_LIGHT_DELAY_MS
+            : INTER_STUDENT_USCF_HEAVY_DELAY_MS;
+      await sleep(delayMs);
     }
 
+    let studentUscfApiCalls = 0;
     const studentRows = rowsByStudent.get(student.id) ?? [];
     const studentStandings = [...(standingsByStudent.get(student.id) ?? [])];
     const now = new Date();
@@ -173,16 +231,96 @@ export async function syncRatings(options?: {
     const studentSyncUpdate: Partial<typeof students.$inferInsert> = {};
 
     if (student.uscfId) {
+      const officialActiveRows = studentRows
+        .filter(
+          (r) =>
+            r.source === "USCF Official" &&
+            (r.supplementDate === null || r.supplementDate <= todayIso)
+        )
+        .sort((a, b) => {
+          const suppCmp = (b.supplementDate ?? "").localeCompare(
+            a.supplementDate ?? ""
+          );
+          if (suppCmp !== 0) return suppCmp;
+          const timeCmp = b.recordedAt.getTime() - a.recordedAt.getTime();
+          if (timeCmp !== 0) return timeCmp;
+          return b.id - a.id;
+        });
+      const latestOfficialInDb = officialActiveRows[0] ?? null;
+
+      let upcomingOfficialInDb: RatingRow | null = null;
+      for (const r of studentRows) {
+        if (
+          r.source === "USCF Official" &&
+          r.supplementDate !== null &&
+          r.supplementDate > todayIso
+        ) {
+          if (
+            !upcomingOfficialInDb ||
+            (upcomingOfficialInDb.supplementDate !== null &&
+              r.supplementDate < upcomingOfficialInDb.supplementDate)
+          ) {
+            upcomingOfficialInDb = r;
+          }
+        }
+      }
+      const hasKnownOfficialRating = Boolean(
+        latestOfficialInDb || upcomingOfficialInDb
+      );
+
+      const latestStandingMonthInDb =
+        studentStandings.length > 0
+          ? `${studentStandings[0].datetime.toISOString().slice(0, 7)}-01`
+          : null;
+      const standingsDecision = shouldFetchUscfStandings({
+        forceMonthly,
+        syncedReportDate: student.uscfStandingsSyncedReportDate,
+        latestPublishedTopReportDate,
+        fallbackTopReportDate: schedule.fallbackTopReportDate,
+        latestStandingMonthInDb,
+      });
+
+      const officialDecisionRef: { value: UscfOfficialFetchDecision | null } = {
+        value: null,
+      };
+
       try {
         const fetched = await fetchUscfPlayerRatings(student.uscfId, {
-          includeOfficialSupplements: student.isActive,
+          shouldFetchSupplements: (latestSection) => {
+            const decision = shouldFetchUscfOfficialSupplements({
+              isActive: student.isActive,
+              forceMonthly,
+              syncedCycle: student.uscfOfficialSyncedCycle,
+              schedule,
+              latestOfficialInDb: latestOfficialInDb
+                ? {
+                    rating: latestOfficialInDb.rating,
+                    isProvisional: latestOfficialInDb.isProvisional,
+                    provisionalGames: latestOfficialInDb.provisionalGames,
+                    supplementDate: latestOfficialInDb.supplementDate,
+                  }
+                : null,
+              upcomingOfficialInDb: upcomingOfficialInDb
+                ? {
+                    rating: upcomingOfficialInDb.rating,
+                    isProvisional: upcomingOfficialInDb.isProvisional,
+                    provisionalGames: upcomingOfficialInDb.provisionalGames,
+                    supplementDate: upcomingOfficialInDb.supplementDate,
+                  }
+                : null,
+              latestSection,
+              knownPublishedUpcomingCycle,
+            });
+            officialDecisionRef.value = decision;
+            return decision.shouldFetch;
+          },
+          includeTopPlayerReports: standingsDecision.shouldFetch,
+          hasKnownOfficialRating,
+          rateLimitState,
         });
+        studentUscfApiCalls = fetched.apiCallsMade;
+        uscfApiCallsTotal += fetched.apiCallsMade;
         currentRating = fetched.current?.rating ?? null;
-        officialRating = fetched.activeOfficial?.rating ?? null;
-        officialSupplementDate = fetched.activeOfficial?.supplementDate ?? null;
-        upcomingOfficialRating = fetched.upcomingOfficial?.rating ?? null;
-        upcomingSupplementDate =
-          fetched.upcomingOfficial?.supplementDate ?? null;
 
         // Current (live) USCF Regular rating: insert only when changed from latest row.
         if (fetched.current) {
@@ -205,84 +343,132 @@ export async function syncRatings(options?: {
         }
 
         // Official monthly supplement ratings (active + pre-published upcoming).
-        const officialSnapshots = [
-          fetched.activeOfficial,
-          fetched.upcomingOfficial,
-        ].filter((item): item is ParsedUscfOfficialRating => item !== null);
+        if (fetched.officialSupplementsFetched) {
+          officialSupplementsFetchedCount++;
+          officialRating = fetched.activeOfficial?.rating ?? null;
+          officialSupplementDate =
+            fetched.activeOfficial?.supplementDate ?? null;
+          upcomingOfficialRating = fetched.upcomingOfficial?.rating ?? null;
+          upcomingSupplementDate =
+            fetched.upcomingOfficial?.supplementDate ?? null;
 
-        for (const official of officialSnapshots) {
-          const existing = studentRows.find(
-            (r) =>
-              r.source === "USCF Official" &&
-              r.supplementDate === official.supplementDate
-          );
-          if (!existing) {
-            await db.insert(ratings).values({
-              studentId: student.id,
-              source: "USCF Official",
-              rating: official.rating,
-              supplementDate: official.supplementDate,
-              isProvisional: official.isProvisional,
-              provisionalGames: official.provisionalGames,
-              recordedAt: now,
-            });
-            insertedCount++;
-          } else if (!sameRatingMeta(existing, official)) {
-            await db
-              .update(ratings)
-              .set({
+          if (
+            fetched.upcomingOfficial?.supplementDate &&
+            fetched.upcomingOfficial.supplementDate >=
+              schedule.nextSupplementMonth
+          ) {
+            knownPublishedUpcomingCycle = true;
+          }
+
+          const officialSnapshots = [
+            fetched.activeOfficial,
+            fetched.upcomingOfficial,
+          ].filter((item): item is ParsedUscfOfficialRating => item !== null);
+
+          for (const official of officialSnapshots) {
+            const existing = studentRows.find(
+              (r) =>
+                r.source === "USCF Official" &&
+                r.supplementDate === official.supplementDate
+            );
+            if (!existing) {
+              await db.insert(ratings).values({
+                studentId: student.id,
+                source: "USCF Official",
                 rating: official.rating,
+                supplementDate: official.supplementDate,
                 isProvisional: official.isProvisional,
                 provisionalGames: official.provisionalGames,
                 recordedAt: now,
-              })
-              .where(eq(ratings.id, existing.id));
-            updatedCount++;
+              });
+              insertedCount++;
+            } else if (!sameRatingMeta(existing, official)) {
+              await db
+                .update(ratings)
+                .set({
+                  rating: official.rating,
+                  isProvisional: official.isProvisional,
+                  provisionalGames: official.provisionalGames,
+                  recordedAt: now,
+                })
+                .where(eq(ratings.id, existing.id));
+              updatedCount++;
+            }
+          }
+
+          studentSyncUpdate.uscfOfficialSyncedCycle =
+            resolveOfficialCycleToRecord({
+              schedule,
+              fetchedUpcomingSupplementDate:
+                fetched.upcomingOfficial?.supplementDate ?? null,
+              knownPublishedUpcomingCycle,
+              existingSyncedCycle: student.uscfOfficialSyncedCycle,
+            });
+        } else {
+          officialRating = latestOfficialInDb?.rating ?? null;
+          officialSupplementDate = latestOfficialInDb?.supplementDate ?? null;
+          upcomingOfficialRating = upcomingOfficialInDb?.rating ?? null;
+          upcomingSupplementDate = upcomingOfficialInDb?.supplementDate ?? null;
+          if (officialDecisionRef.value?.cycleToStampIfSkipped) {
+            studentSyncUpdate.uscfOfficialSyncedCycle =
+              officialDecisionRef.value.cycleToStampIfSkipped;
           }
         }
 
         // Official monthly Top-100 standings.
-        for (const standing of fetched.standings) {
-          const targetMonth = standing.reportDate.slice(0, 7);
-          const targetDate = new Date(`${standing.reportDate}T12:00:00.000Z`);
-          const existing = studentStandings.find(
-            (row) =>
-              row.type === standing.type &&
-              row.datetime.toISOString().slice(0, 7) === targetMonth
-          );
+        if (fetched.standingsFetched) {
+          standingsFetchedCount++;
+          for (const standing of fetched.standings) {
+            const targetMonth = standing.reportDate.slice(0, 7);
+            const targetDate = new Date(`${standing.reportDate}T12:00:00.000Z`);
+            const existing = studentStandings.find(
+              (row) =>
+                row.type === standing.type &&
+                row.datetime.toISOString().slice(0, 7) === targetMonth
+            );
 
-          if (!existing) {
-            const [insertedRow] = await db
-              .insert(standings)
-              .values({
-                studentId: student.id,
-                type: standing.type,
-                datetime: targetDate,
-                ranking: standing.ranking,
-              })
-              .returning();
-            studentStandings.push(insertedRow);
-            standingsInsertedCount++;
-            insertedCount++;
-          } else if (existing.ranking !== standing.ranking) {
-            const [updatedRow] = await db
-              .update(standings)
-              .set({
-                ranking: standing.ranking,
-                datetime: targetDate,
-              })
-              .where(eq(standings.id, existing.id))
-              .returning();
-            existing.ranking = updatedRow.ranking;
-            existing.datetime = updatedRow.datetime;
-            standingsUpdatedCount++;
-            updatedCount++;
+            if (!existing) {
+              const [insertedRow] = await db
+                .insert(standings)
+                .values({
+                  studentId: student.id,
+                  type: standing.type,
+                  datetime: targetDate,
+                  ranking: standing.ranking,
+                })
+                .returning();
+              studentStandings.push(insertedRow);
+              standingsInsertedCount++;
+              insertedCount++;
+            } else if (existing.ranking !== standing.ranking) {
+              const [updatedRow] = await db
+                .update(standings)
+                .set({
+                  ranking: standing.ranking,
+                  datetime: targetDate,
+                })
+                .where(eq(standings.id, existing.id))
+                .returning();
+              existing.ranking = updatedRow.ranking;
+              existing.datetime = updatedRow.datetime;
+              standingsUpdatedCount++;
+              updatedCount++;
+            }
           }
+
+          const recordedReportDate =
+            fetched.latestStandingReportDate &&
+            fetched.latestStandingReportDate >
+              standingsDecision.targetReportDate
+              ? fetched.latestStandingReportDate
+              : standingsDecision.targetReportDate;
+          studentSyncUpdate.uscfStandingsSyncedReportDate = recordedReportDate;
         }
 
         studentSyncUpdate.uscfSyncedAt = now;
         studentSyncUpdate.uscfSyncError = null;
       } catch (err) {
+        studentUscfApiCalls = Math.max(studentUscfApiCalls, 2);
         uscfErrorCount++;
         uscfError =
           err instanceof Error ? err.message : "Failed to fetch USCF ratings.";
@@ -292,6 +478,7 @@ export async function syncRatings(options?: {
         );
       }
     }
+    prevUscfApiCalls = studentUscfApiCalls;
 
     if (student.isActive && student.chessComId) {
       try {
@@ -404,6 +591,7 @@ export async function syncRatings(options?: {
   metric("ratings_sync.ratings_written", totalInserted + totalUpdated, {
     trigger,
   });
+  metric("ratings_sync.uscf_api_calls", uscfApiCallsTotal, { trigger });
   metric("ratings_sync.provider_errors", uscfErrorCount, {
     trigger,
     provider: "uscf",
@@ -423,6 +611,9 @@ export async function syncRatings(options?: {
     unchanged,
     standingsInserted: totalStandingsInserted,
     standingsUpdated: totalStandingsUpdated,
+    officialSupplementsFetched: officialSupplementsFetchedCount,
+    standingsFetched: standingsFetchedCount,
+    uscfApiCalls: uscfApiCallsTotal,
     results,
   };
 }

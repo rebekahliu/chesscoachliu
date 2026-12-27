@@ -10,6 +10,10 @@ export interface ParsedUscfRating {
   provisionalGames: number | null;
 }
 
+export interface ParsedUscfSectionRating extends ParsedUscfRating {
+  endDate: string | null;
+}
+
 export interface ParsedUscfOfficialRating extends ParsedUscfRating {
   supplementDate: string;
 }
@@ -21,12 +25,36 @@ export interface ParsedUscfStanding {
   ranking: number;
 }
 
+export interface UscfRateLimitState {
+  cooldownUntilMs: number;
+  rateLimitHits: number;
+}
+
+export function createUscfRateLimitState(): UscfRateLimitState {
+  return { cooldownUntilMs: 0, rateLimitHits: 0 };
+}
+
+export interface FetchUscfPlayerRatingsOptions {
+  includeOfficialSupplements?: boolean;
+  shouldFetchSupplements?: (
+    latestSection: ParsedUscfSectionRating | null
+  ) => boolean;
+  includeTopPlayerReports?: boolean;
+  hasKnownOfficialRating?: boolean;
+  rateLimitState?: UscfRateLimitState;
+}
+
 export interface UscfPlayerRatings {
   uscfId: string;
   current: ParsedUscfRating | null;
+  latestSectionDate: string | null;
   activeOfficial: ParsedUscfOfficialRating | null;
   upcomingOfficial: ParsedUscfOfficialRating | null;
+  officialSupplementsFetched: boolean;
   standings: ParsedUscfStanding[];
+  standingsFetched: boolean;
+  latestStandingReportDate: string | null;
+  apiCallsMade: number;
 }
 
 interface RawMemberRating {
@@ -131,20 +159,25 @@ export function parseRetryAfterMs(headerValue: string | null): number | null {
   if (/^\d+$/.test(trimmed)) {
     const seconds = Number(trimmed);
     if (!Number.isFinite(seconds) || seconds < 0) return null;
-    return Math.min(15_000, Math.max(500, seconds * 1000));
+    return Math.min(30_000, Math.max(500, seconds * 1000));
   }
   const dateMs = Date.parse(trimmed);
   if (Number.isNaN(dateMs)) return null;
   const diffMs = dateMs - Date.now();
-  return Math.min(15_000, Math.max(500, diffMs));
+  return Math.min(30_000, Math.max(500, diffMs));
 }
 
 async function fetchJsonWithRetry(
   url: string,
   headers: HeadersInit,
-  maxAttempts = 4
+  maxAttempts = 5,
+  rateLimitState?: UscfRateLimitState
 ): Promise<Response> {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (rateLimitState && rateLimitState.cooldownUntilMs > Date.now()) {
+      await sleep(rateLimitState.cooldownUntilMs - Date.now());
+    }
+
     const res = await fetch(url, {
       method: "GET",
       headers,
@@ -152,17 +185,36 @@ async function fetchJsonWithRetry(
       cache: "no-store",
     });
 
-    if ((res.status === 429 || res.status === 503) && attempt < maxAttempts) {
-      const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
-      const delayMs =
-        retryAfterMs ??
-        Math.min(
-          12_000,
-          1000 * 2 ** (attempt - 1) + Math.floor(Math.random() * 400)
+    if (res.status === 429 || res.status === 503) {
+      if (rateLimitState) {
+        rateLimitState.rateLimitHits++;
+      }
+
+      if (attempt < maxAttempts) {
+        const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
+        const delayMs =
+          retryAfterMs ??
+          Math.min(
+            20_000,
+            1500 * 2 ** (attempt - 1) + Math.floor(Math.random() * 500)
+          );
+        if (rateLimitState) {
+          rateLimitState.cooldownUntilMs = Math.max(
+            rateLimitState.cooldownUntilMs,
+            Date.now() + delayMs
+          );
+        }
+        await res.body?.cancel().catch(() => {});
+        await sleep(delayMs);
+        continue;
+      }
+
+      if (rateLimitState) {
+        rateLimitState.cooldownUntilMs = Math.max(
+          rateLimitState.cooldownUntilMs,
+          Date.now() + 10_000
         );
-      await res.body?.cancel().catch(() => {});
-      await sleep(delayMs);
-      continue;
+      }
     }
 
     return res;
@@ -203,15 +255,15 @@ function parseMemberOfficialRating(
   };
 }
 
-export function parseLatestSectionRating(
+export function parseLatestSectionWithDate(
   payload: RawMemberSectionsResponse
-): ParsedUscfRating | null {
+): ParsedUscfSectionRating | null {
   if (!Array.isArray(payload.items)) return null;
 
   const candidates: Array<{
     dateKey: string;
     idx: number;
-    parsed: ParsedUscfRating;
+    parsed: ParsedUscfSectionRating;
   }> = [];
 
   (payload.items as RawMemberSectionItem[]).forEach((item, idx) => {
@@ -245,6 +297,7 @@ export function parseLatestSectionRating(
         rating: Math.round(rec.postRating),
         isProvisional,
         provisionalGames: isProvisional ? provCount : null,
+        endDate: dateKey || null,
       },
     });
   });
@@ -258,6 +311,18 @@ export function parseLatestSectionRating(
   });
 
   return candidates[0].parsed;
+}
+
+export function parseLatestSectionRating(
+  payload: RawMemberSectionsResponse
+): ParsedUscfRating | null {
+  const latest = parseLatestSectionWithDate(payload);
+  if (!latest) return null;
+  return {
+    rating: latest.rating,
+    isProvisional: latest.isProvisional,
+    provisionalGames: latest.provisionalGames,
+  };
 }
 
 function parseOfficialSupplements(
@@ -410,12 +475,48 @@ export function parseTopPlayerReports(
   return Array.from(deduped.values());
 }
 
+/**
+ * Probes `/api/v1/top-players/RegularOverall` once per sync run to discover
+ * the latest globally published Top-100 reportDate (YYYY-MM-01).
+ */
+export async function fetchLatestUscfTopReportDate(
+  rateLimitState?: UscfRateLimitState
+): Promise<string | null> {
+  const baseUrl = getApiBaseUrl();
+  const apiKey = getApiKey();
+  const headers = buildHeaders(apiKey);
+  try {
+    const res = await fetchJsonWithRetry(
+      `${baseUrl}/api/v1/top-players/RegularOverall`,
+      headers,
+      3,
+      rateLimitState
+    );
+    if (!res.ok) {
+      console.warn(
+        `[uscf-sync] top-players probe skipped (HTTP ${res.status})`
+      );
+      return null;
+    }
+    const payload = (await res.json()) as { reportDate?: unknown };
+    return isIsoDate(payload.reportDate) ? payload.reportDate : null;
+  } catch (err) {
+    console.warn(
+      `[uscf-sync] top-players probe failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+    return null;
+  }
+}
+
 export async function fetchUscfPlayerRatings(
   rawUscfId: string,
-  options?: { includeOfficialSupplements?: boolean }
+  options?: FetchUscfPlayerRatingsOptions
 ): Promise<UscfPlayerRatings> {
-  const includeOfficialSupplements =
-    options?.includeOfficialSupplements ?? true;
+  const includeTopPlayerReports = options?.includeTopPlayerReports ?? true;
+  const hasKnownOfficialRating = options?.hasKnownOfficialRating ?? false;
+  const rateLimitState = options?.rateLimitState;
   const uscfId = rawUscfId.trim();
   if (!/^\d{5,12}$/.test(uscfId)) {
     throw new Error(`Invalid USCF ID "${uscfId}" (expected 5–12 digits).`);
@@ -425,42 +526,17 @@ export async function fetchUscfPlayerRatings(
   const apiKey = getApiKey();
   const headers = buildHeaders(apiKey);
   const interCallDelayMs = apiKey ? 50 : 150;
+  let apiCallsMade = 0;
 
-  // Fetch current (live) member profile.
-  let memberRes: Response;
-  if (apiKey) {
-    memberRes = await fetchJsonWithRetry(
-      `${baseUrl}/api/v2/members/${uscfId}`,
-      headers
-    );
-    if (memberRes.status === 404 || memberRes.status === 405) {
-      memberRes = await fetchJsonWithRetry(
-        `${baseUrl}/api/v1/members/${uscfId}`,
-        headers
-      );
-    }
-  } else {
-    memberRes = await fetchJsonWithRetry(
-      `${baseUrl}/api/v1/members/${uscfId}`,
-      headers
-    );
-  }
-
-  if (!memberRes.ok) {
-    throw new Error(
-      `USCF member lookup failed for ${uscfId} (HTTP ${memberRes.status}).`
-    );
-  }
-  const memberPayload = (await memberRes.json()) as RawMemberResponse;
-  const memberOfficial = parseMemberOfficialRating(memberPayload);
-
-  // Fetch latest rated sections for the member's real-time (post-event) Regular rating.
-  await sleep(interCallDelayMs);
+  // 1. Always fetch latest rated sections first for real-time (post-event) Regular rating.
   const sectionsRes = await fetchJsonWithRetry(
     `${baseUrl}/api/v1/members/${uscfId}/sections?RatingSource=R&Offset=0&Size=5`,
-    headers
+    headers,
+    5,
+    rateLimitState
   );
-  let latestSection: ParsedUscfRating | null = null;
+  apiCallsMade++;
+  let latestSection: ParsedUscfSectionRating | null = null;
   if (sectionsRes.status === 404) {
     latestSection = null;
   } else if (!sectionsRes.ok) {
@@ -470,18 +546,25 @@ export async function fetchUscfPlayerRatings(
   } else {
     const sectionsPayload =
       (await sectionsRes.json()) as RawMemberSectionsResponse;
-    latestSection = parseLatestSectionRating(sectionsPayload);
+    latestSection = parseLatestSectionWithDate(sectionsPayload);
   }
 
-  // Fetch monthly official rating supplements (active students only).
+  // 2. Conditionally fetch monthly official rating supplements.
+  const shouldFetchSupplements = options?.shouldFetchSupplements
+    ? options.shouldFetchSupplements(latestSection)
+    : (options?.includeOfficialSupplements ?? true);
   let activeOfficial: ParsedUscfOfficialRating | null = null;
   let upcomingOfficial: ParsedUscfOfficialRating | null = null;
-  if (includeOfficialSupplements) {
+  let officialSupplementsFetched = false;
+  if (shouldFetchSupplements) {
     await sleep(interCallDelayMs);
     const supRes = await fetchJsonWithRetry(
       `${baseUrl}/api/v1/members/${uscfId}/rating-supplements?Offset=0&Size=3`,
-      headers
+      headers,
+      5,
+      rateLimitState
     );
+    apiCallsMade++;
     if (!supRes.ok) {
       throw new Error(
         `USCF rating supplements lookup failed for ${uscfId} (HTTP ${supRes.status}).`
@@ -492,42 +575,134 @@ export async function fetchUscfPlayerRatings(
     const parsedSupplements = parseOfficialSupplements(supPayload, todayIso);
     activeOfficial = parsedSupplements.activeOfficial;
     upcomingOfficial = parsedSupplements.upcomingOfficial;
+    officialSupplementsFetched = true;
   }
 
-  const current: ParsedUscfRating | null =
-    latestSection ?? upcomingOfficial ?? activeOfficial ?? memberOfficial;
+  // 3. Fallback-only member profile lookup when no rated sections or official ratings exist.
+  let memberOfficial: ParsedUscfRating | null = null;
+  if (
+    latestSection === null &&
+    activeOfficial === null &&
+    upcomingOfficial === null &&
+    !hasKnownOfficialRating
+  ) {
+    await sleep(interCallDelayMs);
+    let memberRes: Response;
+    if (apiKey) {
+      memberRes = await fetchJsonWithRetry(
+        `${baseUrl}/api/v2/members/${uscfId}`,
+        headers,
+        5,
+        rateLimitState
+      );
+      apiCallsMade++;
+      if (memberRes.status === 404 || memberRes.status === 405) {
+        await sleep(interCallDelayMs);
+        memberRes = await fetchJsonWithRetry(
+          `${baseUrl}/api/v1/members/${uscfId}`,
+          headers,
+          5,
+          rateLimitState
+        );
+        apiCallsMade++;
+      }
+    } else {
+      memberRes = await fetchJsonWithRetry(
+        `${baseUrl}/api/v1/members/${uscfId}`,
+        headers,
+        5,
+        rateLimitState
+      );
+      apiCallsMade++;
+    }
 
-  // Fetch monthly Top-100 player report rankings.
-  await sleep(interCallDelayMs);
-  const reportsRes = await fetchJsonWithRetry(
-    `${baseUrl}/api/v1/members/${uscfId}/top-player-reports?Offset=0&Size=25`,
-    headers
-  );
+    if (!memberRes.ok) {
+      throw new Error(
+        `USCF member lookup failed for ${uscfId} (HTTP ${memberRes.status}).`
+      );
+    }
+    const memberPayload = (await memberRes.json()) as RawMemberResponse;
+    memberOfficial = parseMemberOfficialRating(memberPayload);
+  }
+
+  const current: ParsedUscfRating | null = latestSection
+    ? {
+        rating: latestSection.rating,
+        isProvisional: latestSection.isProvisional,
+        provisionalGames: latestSection.provisionalGames,
+      }
+    : (upcomingOfficial ?? activeOfficial ?? memberOfficial);
+
+  // 4. Conditionally fetch monthly Top-100 player report rankings.
   let standings: ParsedUscfStanding[] = [];
-  if (reportsRes.status === 404) {
-    standings = [];
-  } else if (!reportsRes.ok) {
-    console.warn(
-      `[uscf-sync] top-player-reports skipped for ${uscfId} (HTTP ${reportsRes.status})`
+  let standingsFetched = false;
+  let latestStandingReportDate: string | null = null;
+  if (includeTopPlayerReports) {
+    await sleep(interCallDelayMs);
+    const reportsRes = await fetchJsonWithRetry(
+      `${baseUrl}/api/v1/members/${uscfId}/top-player-reports?Offset=0&Size=25`,
+      headers,
+      5,
+      rateLimitState
     );
-    standings = [];
-  } else {
-    const reportsPayload =
-      (await reportsRes.json()) as RawTopPlayerReportsResponse;
-    standings = parseTopPlayerReports(reportsPayload, uscfId, 3);
+    apiCallsMade++;
+    if (reportsRes.status === 404) {
+      standings = [];
+      standingsFetched = true;
+    } else if (!reportsRes.ok) {
+      console.warn(
+        `[uscf-sync] top-player-reports skipped for ${uscfId} (HTTP ${reportsRes.status})`
+      );
+      standings = [];
+      standingsFetched = false;
+    } else {
+      const reportsPayload =
+        (await reportsRes.json()) as RawTopPlayerReportsResponse;
+      standings = parseTopPlayerReports(reportsPayload, uscfId, 3);
+      standingsFetched = true;
+
+      if (Array.isArray(reportsPayload.items)) {
+        for (const rawItem of reportsPayload.items as RawTopPlayerReportItem[]) {
+          if (
+            rawItem &&
+            isIsoDate(rawItem.reportDate) &&
+            (latestStandingReportDate === null ||
+              rawItem.reportDate > latestStandingReportDate)
+          ) {
+            latestStandingReportDate = rawItem.reportDate;
+          }
+        }
+      }
+      if (latestStandingReportDate === null) {
+        for (const s of standings) {
+          if (
+            latestStandingReportDate === null ||
+            s.reportDate > latestStandingReportDate
+          ) {
+            latestStandingReportDate = s.reportDate;
+          }
+        }
+      }
+    }
   }
 
   return {
     uscfId,
     current,
+    latestSectionDate: latestSection?.endDate ?? null,
     activeOfficial,
     upcomingOfficial,
+    officialSupplementsFetched,
     standings,
+    standingsFetched,
+    latestStandingReportDate,
+    apiCallsMade,
   };
 }
 
 export async function syncUscfRatings(options?: {
   studentId?: number;
+  status?: "active" | "inactive";
   executionId?: string;
   trigger?: "schedule" | "manual";
 }): Promise<RatingSyncResultDto> {

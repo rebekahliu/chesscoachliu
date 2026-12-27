@@ -25,6 +25,8 @@ export const students = pgTable("students", {
   chessComSyncedAt: timestamp("chess_com_synced_at", { withTimezone: true }),
   uscfSyncError: text("uscf_sync_error"),
   chessComSyncError: text("chess_com_sync_error"),
+  uscfOfficialSyncedCycle: date("uscf_official_synced_cycle"),
+  uscfStandingsSyncedReportDate: date("uscf_standings_synced_report_date"),
   startDate: date("start_date"),
   birthday: date("birthday"),
   grade: text("grade"),

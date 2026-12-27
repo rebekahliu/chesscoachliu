@@ -214,6 +214,9 @@ export interface RatingSyncResultDto {
   unchanged: number;
   standingsInserted?: number;
   standingsUpdated?: number;
+  officialSupplementsFetched?: number;
+  standingsFetched?: number;
+  uscfApiCalls?: number;
   results: RatingSyncStudentResult[];
 }
 

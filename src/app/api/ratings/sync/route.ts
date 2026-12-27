@@ -37,6 +37,7 @@ export async function POST(request: Request) {
   try {
     const summary = await syncRatings({
       studentId: parsed.data.studentId,
+      status: parsed.data.status,
       trigger: "manual",
     });
     return NextResponse.json(summary, { status: 200 });

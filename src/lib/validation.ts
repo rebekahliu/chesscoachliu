@@ -151,6 +151,7 @@ export const ratingInputSchema = z.object({
 
 export const ratingSyncInputSchema = z.object({
   studentId: z.number().int().positive().optional(),
+  status: z.enum(["active", "inactive"]).optional(),
 });
 
 export const uscfSyncInputSchema = ratingSyncInputSchema;

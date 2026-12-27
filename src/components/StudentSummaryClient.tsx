@@ -265,7 +265,10 @@ export default function StudentSummaryClient({
   const router = useRouter();
   const dbReady = dbStatus.status === "connected";
 
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [lastSyncedAtByView, setLastSyncedAtByView] = useState<{
+    active: string | null;
+    inactive: string | null;
+  }>({ active: null, inactive: null });
   const [referenceNowMs, setReferenceNowMs] = useState(() =>
     Date.parse(renderedAt)
   );
@@ -274,6 +277,7 @@ export default function StudentSummaryClient({
     : Date.parse(renderedAt);
 
   const [statusView, setStatusView] = useState<"active" | "inactive">("active");
+  const lastSyncedAt = lastSyncedAtByView[statusView];
   const [search, setSearch] = useState("");
   const [classFilter, setClassFilter] = useState<string>("all");
   const [genderFilter, setGenderFilter] = useState<string>("all");
@@ -334,7 +338,7 @@ export default function StudentSummaryClient({
     let anyChessCom = false;
     let uscfMax: string | null = null;
     let chessComMax: string | null = null;
-    for (const s of initialStudents) {
+    for (const s of viewStudents) {
       if (s.uscfId || s.uscfSyncedAt) anyUscf = true;
       if (
         s.uscfSyncedAt &&
@@ -359,7 +363,7 @@ export default function StudentSummaryClient({
       latestUscfSyncedAt: uscfMax,
       latestChessComSyncedAt: chessComMax,
     };
-  }, [initialStudents]);
+  }, [viewStudents]);
 
   const effectiveUscfSyncedAt = useMemo(() => {
     if (lastSyncedAt && latestUscfSyncedAt) {
@@ -386,7 +390,7 @@ export default function StudentSummaryClient({
       provider: "USCF" | "chess.com";
       message: string;
     }> = [];
-    for (const s of initialStudents) {
+    for (const s of viewStudents) {
       if (s.uscfSyncError) {
         items.push({
           studentId: s.id,
@@ -405,7 +409,7 @@ export default function StudentSummaryClient({
       }
     }
     return items;
-  }, [initialStudents]);
+  }, [viewStudents]);
 
   const uscfErrorCount = useMemo(
     () => syncErrors.filter((e) => e.provider === "USCF").length,
@@ -589,6 +593,7 @@ export default function StudentSummaryClient({
   }
 
   async function handleSyncAllRatings() {
+    const targetStatus = statusView;
     setSyncing(true);
     setSyncNotice(null);
     setError(null);
@@ -596,7 +601,7 @@ export default function StudentSummaryClient({
       const res = await fetch("/api/ratings/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ status: targetStatus }),
       });
       const data = (await res.json().catch(() => ({}))) as Partial<RatingSyncResultDto> & {
         error?: string;
@@ -607,7 +612,10 @@ export default function StudentSummaryClient({
       }
 
       if (data.syncedAt) {
-        setLastSyncedAt(data.syncedAt);
+        setLastSyncedAtByView((prev) => ({
+          ...prev,
+          [targetStatus]: data.syncedAt ?? null,
+        }));
         const syncedMs = Date.parse(data.syncedAt);
         if (Number.isFinite(syncedMs)) {
           setReferenceNowMs(syncedMs);
@@ -623,7 +631,9 @@ export default function StudentSummaryClient({
         setSyncNotice({
           tone: "warn",
           message:
-            "No students have a USCF ID or chess.com ID configured yet.",
+            targetStatus === "inactive"
+              ? "No inactive students have a USCF ID configured yet."
+              : "No active students have a USCF ID or chess.com ID configured yet.",
         });
       } else if (failed > 0) {
         const failedItems = (data.results ?? [])
@@ -639,15 +649,15 @@ export default function StudentSummaryClient({
           .join(", ");
         setSyncNotice({
           tone: "warn",
-          message: `Synced ${data.succeeded ?? 0}/${total} students: ${inserted} new, ${updated} updated. Failed: ${failedItems}.`,
+          message: `Synced ${data.succeeded ?? 0}/${total} ${targetStatus} students: ${inserted} new, ${updated} updated. Failed: ${failedItems}.`,
         });
       } else {
         setSyncNotice({
           tone: "ok",
           message:
             inserted === 0 && updated === 0
-              ? `Synced ${total} student${total === 1 ? "" : "s"} — all ratings are already up to date.`
-              : `Synced ${total} student${total === 1 ? "" : "s"}: ${inserted} new rating${inserted === 1 ? "" : "s"}, ${updated} updated.`,
+              ? `Synced ${total} ${targetStatus} student${total === 1 ? "" : "s"} — all ratings are already up to date.`
+              : `Synced ${total} ${targetStatus} student${total === 1 ? "" : "s"}: ${inserted} new rating${inserted === 1 ? "" : "s"}, ${updated} updated.`,
         });
       }
       router.refresh();
@@ -712,8 +722,16 @@ export default function StudentSummaryClient({
                       className="sync-status-note"
                       title={
                         effectiveUscfSyncedAt
-                          ? `USCF last synced: ${formatPacificDateTime(effectiveUscfSyncedAt)} · Daily auto-sync runs at 6:00 AM PT`
-                          : "USCF has not been synced yet · Daily auto-sync runs at 6:00 AM PT"
+                          ? `USCF last synced: ${formatPacificDateTime(effectiveUscfSyncedAt)} · ${
+                              statusView === "inactive"
+                                ? "Manual sync only (click Sync Ratings while on the Inactive tab)"
+                                : "Daily auto-sync runs at 6:00 AM PT"
+                            }`
+                          : `USCF has not been synced yet · ${
+                              statusView === "inactive"
+                                ? "Manual sync only (click Sync Ratings while on the Inactive tab)"
+                                : "Daily auto-sync runs at 6:00 AM PT"
+                            }`
                       }
                     >
                       <span
@@ -789,6 +807,11 @@ export default function StudentSummaryClient({
             className="btn btn-secondary"
             onClick={handleSyncAllRatings}
             disabled={!dbReady || syncing}
+            title={
+              statusView === "inactive"
+                ? "Sync USCF ratings and standings for inactive students"
+                : "Sync USCF and chess.com ratings for active students"
+            }
           >
             {syncing ? "Syncing Ratings…" : "Sync Ratings"}
           </button>
