@@ -204,14 +204,12 @@ export default function SessionsClient({
 
     setSaving(true);
     try {
-      const durationPayload =
-        selectedClass && duration === selectedClass.duration ? null : duration;
       const payload = {
         classId: classId ? Number(classId) : null,
         title: classId ? null : title.trim() || null,
         studentIds: selectedStudentIds,
         datetime: pacificLocalInputToIso(dateTime),
-        duration: durationPayload,
+        duration,
         pricePerStudent:
           trimmedOverride === "" ? null : Number(trimmedOverride),
       };
@@ -396,16 +394,6 @@ export default function SessionsClient({
                       {sess.effectiveDuration && (
                         <span className="sub-text tabular">
                           {sess.effectiveDuration} min
-                          {sess.durationOverride !== null &&
-                            sess.durationOverride !== sess.classDuration &&
-                            sess.classDuration !== null && (
-                              <span
-                                className="badge badge-brass badge-compact"
-                                style={{ marginLeft: 5 }}
-                              >
-                                custom
-                              </span>
-                            )}
                         </span>
                       )}
                     </td>
@@ -530,17 +518,9 @@ export default function SessionsClient({
               )}
 
               <div className="chips">
-                <span
-                  className={`badge tabular ${
-                    selectedClass &&
-                    selectedStudentIds.length > selectedClass.capacity
-                      ? "badge-warn"
-                      : "badge-neutral"
-                  }`}
-                >
-                  {selectedStudentIds.length}
-                  {selectedClass ? ` / ${selectedClass.capacity}` : ""} attendees
-                  · {duration} min · {formatCurrency(previewRate)}/student
+                <span className="badge badge-neutral tabular">
+                  {selectedStudentIds.length} attended · {duration} min ·{" "}
+                  {formatCurrency(previewRate)}/student
                   {validOverride !== null ? " (custom)" : " (auto)"}
                 </span>
               </div>
@@ -615,8 +595,8 @@ export default function SessionsClient({
                     onChange={(e) => setPriceOverride(e.target.value)}
                   />
                   <span className="form-hint">
-                    Leave blank for auto rate (1→$80, 2→$45, 3→$40, 4–5→$35,
-                    6+→$30/hr, prorated).
+                    Leave blank for auto rate — 60m: 1→$80, 2→$45, 3→$40, 4–5→$35,
+                    6+→$30 · 30m: 1→$45, 2→$35, 3–4→$30, 5+→$25.
                   </span>
                 </div>
 
@@ -641,11 +621,6 @@ export default function SessionsClient({
                       </button>
                     ))}
                   </div>
-                  {selectedClass && (
-                    <span className="form-hint">
-                      Class default: {selectedClass.duration} min.
-                    </span>
-                  )}
                 </div>
 
                 <div className="form-field form-field-full">

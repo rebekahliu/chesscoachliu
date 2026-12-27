@@ -3052,15 +3052,6 @@ export default function StudentDetailClient({
                         {sess.effectiveDuration
                           ? `${sess.effectiveDuration} min`
                           : "—"}
-                        {sess.durationOverride !== null &&
-                          sess.durationOverride !== sess.classDuration && (
-                            <span
-                              className="badge badge-brass badge-compact"
-                              style={{ marginLeft: 5 }}
-                            >
-                              custom
-                            </span>
-                          )}
                       </td>
                     </tr>
                   ))}

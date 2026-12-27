@@ -656,9 +656,10 @@ export default function PaymentsClient({
           <div>
             <h2 className="card-title">{monthLabel} Household Summary</h2>
             <p className="card-subtitle">
-              Auto pricing (per hr): 1 → $80 · 2 → $45 · 3 → $40 · 4–5 → $35 ·
-              6+ → $30 per student, prorated by session duration. Sibling
-              charges and parent payments roll up into each household balance.
+              Auto pricing (per student) — 60m: 1 → $80 · 2 → $45 · 3 → $40 ·
+              4–5 → $35 · 6+ → $30 | 30m: 1 → $45 · 2 → $35 · 3–4 → $30 · 5+ →
+              $25. Sibling charges and parent payments roll up into each
+              household balance.
             </p>
           </div>
           <div style={{ minWidth: 230 }}>

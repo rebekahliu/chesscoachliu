@@ -1,7 +1,7 @@
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { classes, classSchedules } from "@/db/schema";
+import { classes, classSchedules, sessions } from "@/db/schema";
 import {
   databaseErrorResponse,
   ensureDatabaseConfigured,
@@ -50,6 +50,22 @@ export async function PATCH(
       updateValues.duration = parsed.data.duration;
 
     const result = await db.transaction(async (tx) => {
+      if (parsed.data.duration !== undefined) {
+        const [existing] = await tx
+          .select({ duration: classes.duration })
+          .from(classes)
+          .where(eq(classes.id, id));
+        if (!existing) {
+          return null;
+        }
+        if (existing.duration !== parsed.data.duration) {
+          await tx
+            .update(sessions)
+            .set({ duration: existing.duration })
+            .where(and(eq(sessions.classId, id), isNull(sessions.duration)));
+        }
+      }
+
       let updated: typeof classes.$inferSelect | undefined;
       if (Object.keys(updateValues).length > 0) {
         const [row] = await tx

@@ -141,13 +141,10 @@ export async function POST(request: Request) {
     }
 
     const durationToStore =
-      parsed.data.duration !== undefined && parsed.data.duration !== null
-        ? classRow && parsed.data.duration === classRow.duration
-          ? null
-          : parsed.data.duration
-        : !classRow
-          ? (overrideRow?.duration ?? 60)
-          : null;
+      parsed.data.duration ??
+      overrideRow?.duration ??
+      classRow?.duration ??
+      60;
 
     const titleToStore =
       effectiveClassId === null

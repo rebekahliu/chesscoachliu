@@ -588,10 +588,6 @@ export default function HouseholdBillingModal({
                           {s.effectiveDuration && (
                             <span className="sub-text tabular">
                               {s.effectiveDuration} min
-                              {s.isCustomDuration &&
-                              s.effectiveDuration !== s.classDuration
-                                ? " (custom)"
-                                : ""}
                               {s.classLocation ? ` · ${s.classLocation}` : ""}
                             </span>
                           )}

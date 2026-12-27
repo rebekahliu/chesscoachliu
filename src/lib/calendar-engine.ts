@@ -162,6 +162,7 @@ function toLoggedSessionDto(
 ): CalendarLoggedSessionDto {
   return {
     id: session.id,
+    title: session.title ?? null,
     datetime: session.datetime,
     durationOverride: session.durationOverride,
     effectiveDuration: session.effectiveDuration,
@@ -666,6 +667,174 @@ export function resolveWeekCalendar(
         ev.loggedSession = toLoggedSessionDto(best.session);
         usedSessionIds.add(best.session.id);
       }
+    }
+
+    // Drive logged calendar events strictly from logged session information
+    // and render unmatched logged sessions that fall inside this week.
+    const dayByDate = new Map<string, CalendarDayDto>();
+    for (const day of days) {
+      dayByDate.set(day.date, day);
+    }
+    const dirtyDates = new Set<string>();
+    const pendingMoves: { targetDay: CalendarDayDto; ev: CalendarEventDto }[] =
+      [];
+
+    for (const day of days) {
+      const keptEvents: CalendarEventDto[] = [];
+      let removedAny = false;
+
+      for (const ev of day.events) {
+        if (ev.loggedSession === null) {
+          keptEvents.push(ev);
+          continue;
+        }
+
+        const logged = ev.loggedSession;
+        const prevStartTime = ev.startTime;
+        const prevDuration = ev.duration;
+
+        const loggedDurationRaw = logged.effectiveDuration;
+        if (
+          loggedDurationRaw !== null &&
+          loggedDurationRaw !== undefined &&
+          Number.isFinite(loggedDurationRaw) &&
+          loggedDurationRaw > 0
+        ) {
+          ev.duration = Math.max(15, Math.round(loggedDurationRaw));
+        }
+
+        const loggedTitle = logged.title?.trim();
+        if (loggedTitle) {
+          ev.title = loggedTitle;
+        }
+
+        const pacific = isoToPacificParts(logged.datetime);
+        if (pacific) {
+          ev.startTime = pacific.hhmm;
+          ev.startMin = pacific.minutesFromMidnight;
+          ev.endMin = Math.min(1440, ev.startMin + ev.duration);
+
+          if (pacific.date !== day.date) {
+            removedAny = true;
+            dirtyDates.add(day.date);
+            const targetDay = dayByDate.get(pacific.date);
+            if (targetDay) {
+              ev.date = targetDay.date;
+              ev.dayOfWeek = targetDay.dayOfWeek;
+              pendingMoves.push({ targetDay, ev });
+              dirtyDates.add(targetDay.date);
+            }
+            continue;
+          }
+
+          if (ev.startTime !== prevStartTime || ev.duration !== prevDuration) {
+            dirtyDates.add(day.date);
+          }
+        } else if (ev.duration !== prevDuration) {
+          ev.endMin = Math.min(1440, ev.startMin + ev.duration);
+          dirtyDates.add(day.date);
+        }
+
+        keptEvents.push(ev);
+      }
+
+      if (removedAny) {
+        day.events = keptEvents;
+      }
+    }
+
+    for (const { targetDay, ev } of pendingMoves) {
+      targetDay.events.push(ev);
+    }
+
+    for (const item of indexedSessions) {
+      if (usedSessionIds.has(item.session.id)) continue;
+      if (!item.pacific) continue;
+      const targetDay = dayByDate.get(item.pacific.date);
+      if (!targetDay) continue;
+
+      const cls =
+        item.session.classId !== null
+          ? classById.get(item.session.classId)
+          : undefined;
+      const rawDuration = item.session.effectiveDuration ?? cls?.duration ?? 60;
+      const duration = Math.max(
+        15,
+        Number.isFinite(rawDuration) && rawDuration > 0
+          ? Math.round(rawDuration)
+          : 60
+      );
+      const startMin = item.pacific.minutesFromMidnight;
+      const endMin = Math.min(1440, startMin + duration);
+      const title =
+        item.session.title?.trim() || cls?.name || "Logged Session";
+
+      targetDay.events.push({
+        key: `logged-${item.session.id}`,
+        source: cls ? "permanent" : "irregular",
+        date: targetDay.date,
+        dayOfWeek: targetDay.dayOfWeek,
+        startTime: item.pacific.hhmm,
+        startMin,
+        endMin,
+        duration,
+        title,
+        classId: item.session.classId,
+        className: cls?.name ?? null,
+        classType: cls?.type ?? "irregular",
+        classScheduleId: item.session.classScheduleId,
+        studentId: null,
+        studentName: null,
+        location: cls?.location ?? "online",
+        enrolledCount: null,
+        capacity: null,
+        scheduledStudents: [],
+        awayStudents: [],
+        overrideId: null,
+        seriesId: null,
+        seriesCount: 1,
+        originalDate: null,
+        originalStartTime: null,
+        movedFromLabel: null,
+        note: null,
+        outsideAvailability: !isIntervalCoveredBy(
+          startMin,
+          endMin,
+          targetDay.effectiveAvailability
+        ),
+        loggedSession: toLoggedSessionDto(item.session),
+      });
+      dirtyDates.add(targetDay.date);
+    }
+
+    for (const date of dirtyDates) {
+      const day = dayByDate.get(date);
+      if (!day) continue;
+      day.events.sort((a, b) =>
+        a.startMin !== b.startMin
+          ? a.startMin - b.startMin
+          : a.title.localeCompare(b.title)
+      );
+      for (const ev of day.events) {
+        ev.outsideAvailability = !isIntervalCoveredBy(
+          ev.startMin,
+          ev.endMin,
+          day.effectiveAvailability
+        );
+      }
+      const occupied: NumericInterval[] = day.events.map((ev) => ({
+        startMin: ev.startMin,
+        endMin: ev.endMin,
+      }));
+      day.availableSlots = subtractIntervals(
+        day.effectiveAvailability.map((a) => ({
+          startMin: a.startMin,
+          endMin: a.endMin,
+        })),
+        occupied
+      )
+        .filter((iv) => iv.endMin - iv.startMin >= MIN_AVAILABLE_SLOT_MINUTES)
+        .map(toTimeIntervalDto);
     }
   }
 

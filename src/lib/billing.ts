@@ -70,22 +70,30 @@ export function getTieredSessionRate(
   attendeeCount: number,
   durationMinutes?: number | null
 ): number {
+  if (attendeeCount <= 0) return 0;
+
+  const hasValidDuration =
+    durationMinutes !== null &&
+    durationMinutes !== undefined &&
+    Number.isFinite(durationMinutes) &&
+    durationMinutes > 0;
+  const roundedDuration = hasValidDuration ? Math.round(durationMinutes) : null;
+
+  if (roundedDuration === 30) {
+    if (attendeeCount === 1) return 45;
+    if (attendeeCount === 2) return 35;
+    if (attendeeCount <= 4) return 30;
+    return 25;
+  }
+
   let hourlyRate = 0;
-  if (attendeeCount <= 0) hourlyRate = 0;
-  else if (attendeeCount === 1) hourlyRate = 80;
+  if (attendeeCount === 1) hourlyRate = 80;
   else if (attendeeCount === 2) hourlyRate = 45;
   else if (attendeeCount === 3) hourlyRate = 40;
   else if (attendeeCount <= 5) hourlyRate = 35;
   else hourlyRate = 30;
 
-  if (hourlyRate === 0) return 0;
-
-  if (
-    durationMinutes !== null &&
-    durationMinutes !== undefined &&
-    Number.isFinite(durationMinutes) &&
-    durationMinutes > 0
-  ) {
+  if (hasValidDuration && roundedDuration !== 60) {
     return roundMoney((hourlyRate * durationMinutes) / 60);
   }
 

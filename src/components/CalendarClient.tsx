@@ -1,7 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import DbBanner from "@/components/DbBanner";
 import { getEffectiveSessionRate, getTieredSessionRate } from "@/lib/billing";
 import {
@@ -18,7 +25,9 @@ import {
   formatIsoDateWithWeekday,
   getCurrentPacificTime,
   getPacificWeekStart,
+  isoToPacificDateTimeInput,
   pacificDateTimeToIso,
+  pacificLocalInputToIso,
 } from "@/lib/pacific-time";
 import {
   ALLOWED_DURATIONS,
@@ -276,13 +285,23 @@ export default function CalendarClient({
 }: Props) {
   const dbReady = dbStatus.status === "connected";
 
-  const [calendar, setCalendar] = useState<WeekCalendarDto>(initialCalendar);
-  const [classes, setClasses] = useState<ClassDto[]>(initialClasses);
-  const [students, setStudents] =
-    useState<CalendarStudentOption[]>(initialStudents);
-  const [availabilityRules, setAvailabilityRules] = useState<
-    AvailabilityRuleDto[]
-  >(initialAvailabilityRules);
+  const [loadedData, setLoadedData] = useState<{
+    baseCalendar: WeekCalendarDto;
+    calendar: WeekCalendarDto;
+    classes: ClassDto[];
+    students: CalendarStudentOption[];
+    availabilityRules: AvailabilityRuleDto[];
+  } | null>(null);
+
+  const activeLoaded =
+    loadedData && loadedData.baseCalendar === initialCalendar
+      ? loadedData
+      : null;
+  const calendar = activeLoaded?.calendar ?? initialCalendar;
+  const classes = activeLoaded?.classes ?? initialClasses;
+  const students = activeLoaded?.students ?? initialStudents;
+  const availabilityRules =
+    activeLoaded?.availabilityRules ?? initialAvailabilityRules;
 
   const [loadingWeek, setLoadingWeek] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -311,9 +330,18 @@ export default function CalendarClient({
   }, []);
 
   // Modal state
-  const [selectedEvent, setSelectedEvent] = useState<CalendarEventDto | null>(
-    null
-  );
+  const [selectedEventState, setSelectedEvent] =
+    useState<CalendarEventDto | null>(null);
+  const selectedEvent = useMemo(() => {
+    if (!selectedEventState) return null;
+    for (const day of calendar.days) {
+      const updated = day.events.find(
+        (ev) => ev.key === selectedEventState.key
+      );
+      if (updated) return updated;
+    }
+    return null;
+  }, [calendar.days, selectedEventState]);
   const [eventMode, setEventMode] = useState<"details" | "move" | "cancel">(
     "details"
   );
@@ -377,6 +405,7 @@ export default function CalendarClient({
   const [logModalEvent, setLogModalEvent] = useState<CalendarEventDto | null>(
     null
   );
+  const [logDateTime, setLogDateTime] = useState("");
   const [logDuration, setLogDuration] = useState<AllowedDuration>(60);
   const [logStudentIds, setLogStudentIds] = useState<number[]>([]);
   const [logPriceOverride, setLogPriceOverride] = useState("");
@@ -399,6 +428,11 @@ export default function CalendarClient({
   const dragStateRef = useRef<EventDragState | null>(null);
   const dayColRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const calendarDaysRef = useRef(calendar.days);
+  const initialCalendarRef = useRef(initialCalendar);
+  const prevEffectInitialCalendarRef = useRef(initialCalendar);
+  const calendarWeekStartRef = useRef(calendar.weekStart);
+  const wasHiddenRef = useRef(false);
+  const submittingRef = useRef(submitting);
   const gridHoursRef = useRef({
     minHour: DEFAULT_MIN_HOUR,
     maxHour: DEFAULT_MAX_HOUR,
@@ -409,6 +443,18 @@ export default function CalendarClient({
   useEffect(() => {
     calendarDaysRef.current = calendar.days;
   }, [calendar.days]);
+
+  useEffect(() => {
+    initialCalendarRef.current = initialCalendar;
+  }, [initialCalendar]);
+
+  useEffect(() => {
+    calendarWeekStartRef.current = calendar.weekStart;
+  }, [calendar.weekStart]);
+
+  useEffect(() => {
+    submittingRef.current = submitting;
+  }, [submitting]);
 
   useEffect(() => {
     return () => {
@@ -469,11 +515,19 @@ export default function CalendarClient({
   }, [toast, loadingWeek]);
 
   const loadWeek = useCallback(
-    async (targetDateOrWeek: string, updateUrl = true) => {
+    async (
+      targetDateOrWeek: string,
+      updateUrl = true,
+      options?: { silent?: boolean }
+    ) => {
+      const silent = options?.silent === true;
       const normalized = getPacificWeekStart(targetDateOrWeek);
       const seq = ++loadWeekSeqRef.current;
-      setLoadingWeek(true);
-      setError(null);
+      const baseCalendar = initialCalendarRef.current;
+      if (!silent) {
+        setLoadingWeek(true);
+        setError(null);
+      }
       try {
         const res = await fetch(`/api/calendar?week=${normalized}`, {
           cache: "no-store",
@@ -481,13 +535,18 @@ export default function CalendarClient({
         const data = await res.json().catch(() => ({}));
         if (seq !== loadWeekSeqRef.current) return;
         if (!res.ok) {
-          setError(data.error ?? "Failed to load calendar week.");
+          if (!silent) {
+            setError(data.error ?? "Failed to load calendar week.");
+          }
           return;
         }
-        setCalendar(data.calendar);
-        setClasses(data.classes);
-        setStudents(data.students);
-        setAvailabilityRules(data.availabilityRules);
+        setLoadedData({
+          baseCalendar,
+          calendar: data.calendar,
+          classes: data.classes,
+          students: data.students,
+          availabilityRules: data.availabilityRules,
+        });
         if (updateUrl && typeof window !== "undefined") {
           const url = new URL(window.location.href);
           url.searchParams.set("week", normalized);
@@ -495,7 +554,9 @@ export default function CalendarClient({
         }
       } catch {
         if (seq !== loadWeekSeqRef.current) return;
-        setError("Network error while loading calendar.");
+        if (!silent) {
+          setError("Network error while loading calendar.");
+        }
       } finally {
         if (seq === loadWeekSeqRef.current) {
           setLoadingWeek(false);
@@ -508,6 +569,53 @@ export default function CalendarClient({
   const refreshCurrentWeek = useCallback(async () => {
     await loadWeek(calendar.weekStart, false);
   }, [calendar.weekStart, loadWeek]);
+
+  // Close transient event modals when Next.js <Activity> hides this route
+  useLayoutEffect(() => {
+    return () => {
+      setSelectedEvent(null);
+      setSlotAction(null);
+      setLogModalEvent(null);
+    };
+  }, []);
+
+  // Refresh the displayed week when <Activity> becomes visible again without new server props
+  // (e.g., browser Back/Forward after editing student enrollments).
+  useEffect(() => {
+    const propsChanged =
+      prevEffectInitialCalendarRef.current !== initialCalendar;
+    prevEffectInitialCalendarRef.current = initialCalendar;
+
+    if (wasHiddenRef.current) {
+      wasHiddenRef.current = false;
+      if (!propsChanged && dbReady) {
+        void loadWeek(calendarWeekStartRef.current, false, { silent: true });
+      }
+    }
+
+    return () => {
+      wasHiddenRef.current = true;
+    };
+  }, [initialCalendar, dbReady, loadWeek]);
+
+  // Also refresh silently when returning to this browser tab (e.g., edits made in another tab).
+  useEffect(() => {
+    if (!dbReady) return;
+    function handleVisibilityChange() {
+      if (document.visibilityState !== "visible") return;
+      if (
+        submittingRef.current ||
+        dragStateRef.current !== null ||
+        resizeStateRef.current !== null
+      ) {
+        return;
+      }
+      void loadWeek(calendarWeekStartRef.current, false, { silent: true });
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () =>
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [dbReady, loadWeek]);
 
   // Date-resolved scheduled students for a calendar event
   const getScheduledStudents = useCallback(
@@ -660,6 +768,7 @@ export default function CalendarClient({
     setSelectedEvent(null);
     setLogModalEvent(ev);
     if (ev.loggedSession) {
+      setLogDateTime(isoToPacificDateTimeInput(ev.loggedSession.datetime));
       setLogDuration(
         snapToAllowedDuration(ev.loggedSession.effectiveDuration ?? ev.duration)
       );
@@ -670,6 +779,7 @@ export default function CalendarClient({
           : ""
       );
     } else {
+      setLogDateTime(`${ev.date}T${ev.startTime}`);
       setLogDuration(snapToAllowedDuration(ev.duration));
       if (ev.scheduledStudents.length > 0) {
         setLogStudentIds(ev.scheduledStudents.map((s) => s.id));
@@ -719,18 +829,10 @@ export default function CalendarClient({
 
     setSubmitting(true);
     try {
-      const isoDatetime = pacificDateTimeToIso(
-        logModalEvent.date,
-        logModalEvent.startTime
-      );
-      const matchedClass =
-        logModalEvent.classId !== null
-          ? classes.find((c) => c.id === logModalEvent.classId)
-          : undefined;
-      const durationPayload =
-        matchedClass && logDuration === matchedClass.duration
-          ? null
-          : logDuration;
+      const isoDatetime = logDateTime.trim()
+        ? pacificLocalInputToIso(logDateTime)
+        : pacificDateTimeToIso(logModalEvent.date, logModalEvent.startTime);
+      const durationPayload = logDuration;
       const pricePayload = trimmed === "" ? null : Number(trimmed);
 
       const isEditing = logModalEvent.loggedSession !== null;
@@ -822,9 +924,11 @@ export default function CalendarClient({
   const orderedLogStudents = useMemo(() => {
     if (!logModalEvent) return [];
     const linkedSet = new Set<number>(
-      logModalEvent.scheduledStudents.map((s) => s.id)
+      logModalEvent.loggedSession
+        ? logModalEvent.loggedSession.studentIds
+        : logModalEvent.scheduledStudents.map((s) => s.id)
     );
-    if (logModalEvent.studentId !== null) {
+    if (!logModalEvent.loggedSession && logModalEvent.studentId !== null) {
       linkedSet.add(logModalEvent.studentId);
     }
     return students
@@ -2699,19 +2803,23 @@ export default function CalendarClient({
                             left: `calc(${leftPct}% + 3px)`,
                             width: `calc(${widthPct}% - 6px)`,
                           }}
-                          title={`${ev.title} — ${day.shortDay} ${day.dateLabel}, ${timeLabel}${statusTitleSuffix}${
-                            ev.outsideAvailability
-                              ? " (outside usual hours)"
-                              : ""
-                          }${
-                            ev.movedFromLabel
-                              ? ` (moved from ${ev.movedFromLabel})`
-                              : ""
-                          }. ${
-                            isDraggable
-                              ? "Drag to move or click for options."
-                              : "Click for options."
-                          }`}
+                          title={
+                            isLogged
+                              ? `${ev.title} — ${day.shortDay} ${day.dateLabel}, ${timeLabel}${studentSummaryTooltip} · ${formatCurrency(ev.loggedSession!.effectiveRatePerStudent)}/student. Click for session details.`
+                              : `${ev.title} — ${day.shortDay} ${day.dateLabel}, ${timeLabel}${statusTitleSuffix}${
+                                  ev.outsideAvailability
+                                    ? " (outside usual hours)"
+                                    : ""
+                                }${
+                                  ev.movedFromLabel
+                                    ? ` (moved from ${ev.movedFromLabel})`
+                                    : ""
+                                }. ${
+                                  isDraggable
+                                    ? "Drag to move or click for options."
+                                    : "Click for options."
+                                }`
+                          }
                         >
                           {!isLogged && (
                             <button
@@ -2828,9 +2936,7 @@ export default function CalendarClient({
                                   )}
                                   {visualState === "past-logged" && (
                                     <span className="cal-pill cal-pill-logged tabular">
-                                      {ev.capacity !== null
-                                        ? `${loggedCount}/${ev.capacity}`
-                                        : String(loggedCount)}
+                                      {String(loggedCount)}
                                     </span>
                                   )}
                                   {isFuture &&
@@ -2882,7 +2988,11 @@ export default function CalendarClient({
                                 {heightPx >= 54 && (
                                   <div className="week-event-meta">
                                     {isLogged
-                                      ? `${loggedCount} ${loggedCount === 1 ? "student" : "students"}`
+                                      ? `${loggedCount} ${loggedCount === 1 ? "student" : "students"}${
+                                          loggedCount && loggedCount > 0
+                                            ? ` · ${formatCurrency(ev.loggedSession!.effectiveRatePerStudent)}/ea`
+                                            : ""
+                                        }`
                                       : `${scheduledCount} ${scheduledCount === 1 ? "student" : "students"}${
                                           ev.source === "rescheduled" &&
                                           ev.movedFromLabel
@@ -3369,30 +3479,43 @@ export default function CalendarClient({
                     </span>
                   );
                 })()}
-                <span className="badge badge-neutral">
-                  {selectedEvent.source === "rescheduled"
-                    ? selectedEvent.movedFromLabel === null
-                      ? "Duration override"
-                      : "Temporarily moved"
-                    : selectedEvent.source === "irregular"
-                      ? "Irregular class"
-                      : "Permanent weekly slot"}
-                </span>
-                <span className="badge badge-neutral">
-                  {selectedEvent.location}
-                </span>
-                <span className="badge badge-neutral tabular">
-                  {selectedEvent.duration} min
-                </span>
-                {selectedEvent.outsideAvailability && (
-                  <span className="badge badge-warn">
-                    Outside usual availability
-                  </span>
-                )}
-                {selectedEvent.seriesCount > 1 && (
-                  <span className="badge badge-neutral tabular">
-                    Series ({selectedEvent.seriesCount} weeks)
-                  </span>
+                {selectedEvent.loggedSession ? (
+                  <>
+                    <span className="badge badge-neutral tabular">
+                      {selectedEvent.duration} min
+                    </span>
+                    <span className="badge badge-neutral">
+                      {selectedEvent.location}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="badge badge-neutral">
+                      {selectedEvent.source === "rescheduled"
+                        ? selectedEvent.movedFromLabel === null
+                          ? "Duration override"
+                          : "Temporarily moved"
+                        : selectedEvent.source === "irregular"
+                          ? "Irregular class"
+                          : "Permanent weekly slot"}
+                    </span>
+                    <span className="badge badge-neutral">
+                      {selectedEvent.location}
+                    </span>
+                    <span className="badge badge-neutral tabular">
+                      {selectedEvent.duration} min
+                    </span>
+                    {selectedEvent.outsideAvailability && (
+                      <span className="badge badge-warn">
+                        Outside usual availability
+                      </span>
+                    )}
+                    {selectedEvent.seriesCount > 1 && (
+                      <span className="badge badge-neutral tabular">
+                        Series ({selectedEvent.seriesCount} weeks)
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -3400,12 +3523,6 @@ export default function CalendarClient({
                 const selectedScheduledStudents =
                   getScheduledStudents(selectedEvent);
                 if (selectedEvent.loggedSession) {
-                  const loggedSet = new Set(
-                    selectedEvent.loggedSession.studentIds
-                  );
-                  const absentStudents = selectedScheduledStudents.filter(
-                    (st) => !loggedSet.has(st.id)
-                  );
                   return (
                     <div className="cal-logged-summary">
                       <div className="cal-logged-summary-row">
@@ -3453,27 +3570,6 @@ export default function CalendarClient({
                         >
                           No attendees recorded
                         </span>
-                      )}
-                      {absentStudents.length > 0 && (
-                        <>
-                          <div
-                            className="sub-text"
-                            style={{ marginTop: 8, fontSize: "0.78rem" }}
-                          >
-                            Scheduled (not logged):
-                          </div>
-                          <div className="chips" style={{ marginTop: 4 }}>
-                            {absentStudents.map((st) => (
-                              <Link
-                                key={st.id}
-                                href={`/students/${st.id}`}
-                                className="badge badge-neutral cal-student-link"
-                              >
-                                {st.name}
-                              </Link>
-                            ))}
-                          </div>
-                        </>
                       )}
                     </div>
                   );
@@ -3551,13 +3647,13 @@ export default function CalendarClient({
                 );
               })()}
 
-              {selectedEvent.movedFromLabel && (
+              {!selectedEvent.loggedSession && selectedEvent.movedFromLabel && (
                 <p className="sub-text">
                   Moved from <strong>{selectedEvent.movedFromLabel}</strong>.
                   The original slot is automatically shown as open.
                 </p>
               )}
-              {selectedEvent.note && (
+              {!selectedEvent.loggedSession && selectedEvent.note && (
                 <p className="sub-text">Note: {selectedEvent.note}</p>
               )}
 
@@ -3595,29 +3691,31 @@ export default function CalendarClient({
                     </button>
                   )}
 
-                  {(selectedEvent.source === "permanent" ||
-                    selectedEvent.source === "rescheduled") && (
-                    <>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => setEventMode("move")}
-                      >
-                        {selectedEvent.source === "rescheduled"
-                          ? "Change Move Time"
-                          : "Temp Move (1–12 wks)"}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        onClick={() => setEventMode("cancel")}
-                      >
-                        Cancel Occurrence
-                      </button>
-                    </>
-                  )}
+                  {!selectedEvent.loggedSession &&
+                    (selectedEvent.source === "permanent" ||
+                      selectedEvent.source === "rescheduled") && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setEventMode("move")}
+                        >
+                          {selectedEvent.source === "rescheduled"
+                            ? "Change Move Time"
+                            : "Temp Move (1–12 wks)"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => setEventMode("cancel")}
+                        >
+                          Cancel Occurrence
+                        </button>
+                      </>
+                    )}
 
-                  {selectedEvent.source === "rescheduled" &&
+                  {!selectedEvent.loggedSession &&
+                    selectedEvent.source === "rescheduled" &&
                     selectedEvent.overrideId !== null && (
                       <>
                         <button
@@ -3653,7 +3751,8 @@ export default function CalendarClient({
                       </>
                     )}
 
-                  {selectedEvent.source === "irregular" &&
+                  {!selectedEvent.loggedSession &&
+                    selectedEvent.source === "irregular" &&
                     selectedEvent.overrideId !== null && (
                       <>
                         <button
@@ -3696,7 +3795,8 @@ export default function CalendarClient({
                       </>
                     )}
 
-                  {selectedEvent.source === "permanent" &&
+                  {!selectedEvent.loggedSession &&
+                    selectedEvent.source === "permanent" &&
                     selectedEvent.classId !== null && (
                       <button
                         type="button"
@@ -3929,38 +4029,42 @@ export default function CalendarClient({
                 </div>
               )}
 
-              <div className="cal-log-time-box">
-                <div className="cal-log-time-main tabular">
-                  <strong>
-                    {formatIsoDateWithWeekday(logModalEvent.date)}
-                  </strong>{" "}
-                  ·{" "}
-                  {formatStartWithDuration(
-                    logModalEvent.startTime,
-                    logDuration
-                  )}{" "}
-                  (
-                  {calendar.timezoneAbbr})
+              {logModalEvent.loggedSession ? (
+                <div className="form-field">
+                  <label htmlFor="cal-log-dt" className="form-label">
+                    Date &amp; Time ({calendar.timezoneAbbr}) *
+                  </label>
+                  <input
+                    id="cal-log-dt"
+                    type="datetime-local"
+                    required
+                    className="input tabular"
+                    value={logDateTime}
+                    onChange={(e) => setLogDateTime(e.target.value)}
+                  />
                 </div>
-                <div className="cal-log-time-sub">
-                  Saved with original calendar date &amp; time (Pacific)
+              ) : (
+                <div className="cal-log-time-box">
+                  <div className="cal-log-time-main tabular">
+                    <strong>
+                      {formatIsoDateWithWeekday(logModalEvent.date)}
+                    </strong>{" "}
+                    ·{" "}
+                    {formatStartWithDuration(
+                      logModalEvent.startTime,
+                      logDuration
+                    )}{" "}
+                    ({calendar.timezoneAbbr})
+                  </div>
+                  <div className="cal-log-time-sub">
+                    Saved with original calendar date &amp; time (Pacific)
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="chips">
-                <span
-                  className={`badge tabular ${
-                    logModalEvent.capacity !== null &&
-                    logStudentIds.length > logModalEvent.capacity
-                      ? "badge-warn"
-                      : "badge-neutral"
-                  }`}
-                >
-                  {logStudentIds.length}
-                  {logModalEvent.capacity !== null
-                    ? ` / ${logModalEvent.capacity}`
-                    : ""}{" "}
-                  attended · {logDuration} min ·{" "}
+                <span className="badge badge-neutral tabular">
+                  {logStudentIds.length} attended · {logDuration} min ·{" "}
                   {formatCurrency(logPreviewRate)}/student
                   {logValidOverride !== null ? " (custom)" : " (auto)"}
                 </span>
@@ -4015,8 +4119,8 @@ export default function CalendarClient({
                     onChange={(e) => setLogPriceOverride(e.target.value)}
                   />
                   <span className="form-hint">
-                    Leave blank for auto rate (1→$80, 2→$45, 3→$40, 4–5→$35,
-                    6+→$30/hr, prorated).
+                    Leave blank for auto rate — 60m: 1→$80, 2→$45, 3→$40, 4–5→$35,
+                    6+→$30 · 30m: 1→$45, 2→$35, 3–4→$30, 5+→$25.
                   </span>
                 </div>
 
@@ -4032,16 +4136,17 @@ export default function CalendarClient({
                   >
                     <span className="form-label">Attendees</span>
                     <div style={{ display: "flex", gap: 6 }}>
-                      {(logModalEvent.classId !== null ||
-                        logModalEvent.studentId !== null) && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={selectEnrolledForLogEvent}
-                        >
-                          Select enrolled
-                        </button>
-                      )}
+                      {!logModalEvent.loggedSession &&
+                        (logModalEvent.classId !== null ||
+                          logModalEvent.studentId !== null) && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={selectEnrolledForLogEvent}
+                          >
+                            Select enrolled
+                          </button>
+                        )}
                       {logStudentIds.length > 0 && (
                         <button
                           type="button"

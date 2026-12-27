@@ -2029,6 +2029,7 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
           classId: s.classId,
           classScheduleId: s.classScheduleId ?? null,
           scheduleOverrideId: s.scheduleOverrideId ?? null,
+          title: s.title ?? null,
           datetime: s.datetime.toISOString(),
           durationOverride,
           effectiveDuration,
