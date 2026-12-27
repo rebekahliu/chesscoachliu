@@ -472,3 +472,87 @@ import { resolveWeekCalendar } from "../src/lib/calendar-engine";
   );
   console.log("PASS: unmatched logged session renders on calendar at logged date/time/duration");
 }
+
+// 10. Deleted class session preserves saved className, title, logged duration (30m on a 60m class), and 30m rate in billing
+{
+  const result = computeMonthlyBookkeeping({
+    selectedMonth: "2026-12",
+    currentMonth: "2026-12",
+    households: [{ id: 1, parentNames: ["Parent One"] }],
+    students: [{ id: 1, name: "S1", isActive: true, householdId: 1 }],
+    classes: [],
+    sessions: [
+      {
+        id: 700,
+        classId: null,
+        className: "Tuesday 60m Group",
+        title: "Tuesday 60m Group",
+        datetime: "2026-12-15T20:00:00Z",
+        duration: 30,
+        pricePerStudent: null,
+      },
+    ],
+    sessionAttendances: [{ sessionId: 700, studentId: 1 }],
+    payments: [],
+  });
+
+  const hhRow = result.householdRows.find((r) => r.householdId === 1);
+  assert.ok(hhRow, "household row should exist");
+  assert.equal(hhRow.monthCharged, 45);
+  assert.equal(result.kpis.earned, 45);
+  const s700 = hhRow.sessions.find((s) => s.sessionId === 700);
+  assert.ok(s700);
+  assert.equal(s700.className, "Tuesday 60m Group");
+  assert.equal(s700.effectiveDuration, 30);
+  assert.equal(s700.rate, 45);
+  console.log("PASS: deleted class session preserves className, 30m duration, and 30m rate in billing");
+}
+
+// 11. Deleted class session renders on calendar with saved className, title, 30m duration, and frees remaining 30m slot
+{
+  const cal = resolveWeekCalendar({
+    weekStart: "2026-12-20",
+    todayDate: "2026-12-24",
+    classes: [],
+    students: [{ id: 12, name: "Frank", isActive: true }],
+    baseEnrollments: [],
+    scheduleOverrides: [],
+    availabilityRules: [
+      { id: 1, dayOfWeek: 2, startTime: "16:00", endTime: "17:00" },
+    ],
+    availabilityOverrides: [],
+    sessions: [
+      {
+        id: 701,
+        classId: null,
+        className: "Tuesday 60m Group",
+        classScheduleId: null,
+        scheduleOverrideId: null,
+        title: "Tuesday 60m Group",
+        datetime: "2026-12-23T00:00:00.000Z", // 2026-12-22 (Tue) 16:00 PST
+        durationOverride: 30,
+        effectiveDuration: 30,
+        studentIds: [12],
+        students: [{ id: 12, name: "Frank" }],
+        pricePerStudentOverride: null,
+        effectiveRatePerStudent: 45,
+      },
+    ],
+  });
+
+  const tuesday = cal.days.find((d) => d.date === "2026-12-22");
+  assert.ok(tuesday);
+  assert.equal(tuesday.events.length, 1);
+  const ev = tuesday.events[0];
+  assert.equal(ev.title, "Tuesday 60m Group");
+  assert.equal(ev.className, "Tuesday 60m Group");
+  assert.equal(ev.duration, 30);
+  assert.equal(ev.loggedSession?.className, "Tuesday 60m Group");
+  assert.equal(ev.loggedSession?.effectiveDuration, 30);
+  assert.equal(ev.loggedSession?.effectiveRatePerStudent, 45);
+  assert.deepEqual(
+    tuesday.availableSlots.map((s) => `${s.startTime}-${s.endTime}`),
+    ["16:30-17:00"]
+  );
+  console.log("PASS: deleted class session renders on calendar with saved className, title, 30m duration, and frees slot");
+}

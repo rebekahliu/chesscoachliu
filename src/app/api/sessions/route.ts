@@ -146,10 +146,13 @@ export async function POST(request: Request) {
       classRow?.duration ??
       60;
 
+    const classNameToStore = classRow?.name ?? parsed.data.className ?? null;
+
     const titleToStore =
-      effectiveClassId === null
-        ? (parsed.data.title ?? overrideRow?.title ?? "Irregular session")
-        : (parsed.data.title ?? null);
+      parsed.data.title ??
+      overrideRow?.title ??
+      classRow?.name ??
+      (effectiveClassId === null ? "Irregular session" : null);
 
     const pricePerStudentValue =
       parsed.data.pricePerStudent !== undefined &&
@@ -164,6 +167,7 @@ export async function POST(request: Request) {
           classId: effectiveClassId,
           classScheduleId: scheduleSlotRow?.id ?? null,
           scheduleOverrideId: overrideRow?.id ?? null,
+          className: classNameToStore,
           title: titleToStore,
           datetime: new Date(parsed.data.datetime),
           duration: durationToStore,
@@ -198,6 +202,7 @@ export async function POST(request: Request) {
         session: {
           id: created.id,
           classId: created.classId,
+          className: created.className ?? null,
           classScheduleId: created.classScheduleId ?? null,
           scheduleOverrideId: created.scheduleOverrideId ?? null,
           title: created.title ?? null,

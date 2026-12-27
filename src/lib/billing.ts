@@ -208,6 +208,7 @@ export interface ComputeBookkeepingInput {
   sessions: {
     id: number;
     classId: number | null;
+    className?: string | null;
     title?: string | null;
     datetime: Date | string;
     duration: number | null;
@@ -426,7 +427,7 @@ export function computeMonthlyBookkeeping(
             studentName: st.name,
             datetime: isoDt,
             classId: s.classId,
-            className: cls?.name ?? s.title ?? null,
+            className: s.className ?? cls?.name ?? s.title ?? null,
             classLocation: cls?.location ?? null,
             classDuration: cls?.duration ?? null,
             effectiveDuration,

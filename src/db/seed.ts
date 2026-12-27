@@ -126,7 +126,11 @@ async function main() {
             duration: 30,
           },
         ])
-        .returning({ id: schema.classes.id, name: schema.classes.name });
+        .returning({
+          id: schema.classes.id,
+          name: schema.classes.name,
+          duration: schema.classes.duration,
+        });
 
       const [tacticsClass, endgameClass, middlegameClass, privateClass] =
         insertedClasses;
@@ -338,13 +342,49 @@ async function main() {
         .insert(schema.sessions)
         .values([
           // Previous month (2 sessions)
-          { classId: tacticsClass.id, datetime: previousMonthDate(14, 10, 0) },
-          { classId: endgameClass.id, datetime: previousMonthDate(21, 17, 30) },
+          {
+            classId: tacticsClass.id,
+            className: tacticsClass.name,
+            title: tacticsClass.name,
+            duration: tacticsClass.duration,
+            datetime: previousMonthDate(14, 10, 0),
+          },
+          {
+            classId: endgameClass.id,
+            className: endgameClass.name,
+            title: endgameClass.name,
+            duration: endgameClass.duration,
+            datetime: previousMonthDate(21, 17, 30),
+          },
           // Current month (4 sessions)
-          { classId: tacticsClass.id, datetime: currentMonthDate(3, 10, 0) },
-          { classId: middlegameClass.id, datetime: currentMonthDate(7, 16, 0) },
-          { classId: endgameClass.id, datetime: currentMonthDate(12, 17, 30) },
-          { classId: privateClass.id, datetime: currentMonthDate(16, 15, 0) },
+          {
+            classId: tacticsClass.id,
+            className: tacticsClass.name,
+            title: tacticsClass.name,
+            duration: tacticsClass.duration,
+            datetime: currentMonthDate(3, 10, 0),
+          },
+          {
+            classId: middlegameClass.id,
+            className: middlegameClass.name,
+            title: middlegameClass.name,
+            duration: middlegameClass.duration,
+            datetime: currentMonthDate(7, 16, 0),
+          },
+          {
+            classId: endgameClass.id,
+            className: endgameClass.name,
+            title: endgameClass.name,
+            duration: endgameClass.duration,
+            datetime: currentMonthDate(12, 17, 30),
+          },
+          {
+            classId: privateClass.id,
+            className: privateClass.name,
+            title: privateClass.name,
+            duration: privateClass.duration,
+            datetime: currentMonthDate(16, 15, 0),
+          },
         ])
         .returning({ id: schema.sessions.id });
 

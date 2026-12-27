@@ -258,6 +258,7 @@ export const sessions = pgTable(
       () => scheduleOverrides.id,
       { onDelete: "set null" }
     ),
+    className: text("class_name"),
     title: text("title"),
     datetime: timestamp("datetime", { withTimezone: true }).notNull(),
     duration: integer("duration"),

@@ -589,6 +589,7 @@ export interface CalendarStudentOption extends RefItem {
 
 export interface CalendarLoggedSessionDto {
   id: number;
+  className?: string | null;
   title?: string | null;
   datetime: string;
   durationOverride: number | null;

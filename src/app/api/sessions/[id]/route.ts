@@ -1,16 +1,13 @@
 import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { sessions, sessionStudents } from "@/db/schema";
+import { classes, sessions, sessionStudents } from "@/db/schema";
 import {
   databaseErrorResponse,
   ensureDatabaseConfigured,
   readJsonBody,
 } from "@/lib/api-utils";
-import {
-  verifyExistingClassIds,
-  verifyExistingStudentIds,
-} from "@/lib/data";
+import { verifyExistingStudentIds } from "@/lib/data";
 import { parsePositiveIntId, sessionPatchSchema } from "@/lib/validation";
 
 export async function PATCH(
@@ -43,14 +40,19 @@ export async function PATCH(
   try {
     const db = getDb();
 
+    let targetClass: { id: number; name: string } | null = null;
     if (parsed.data.classId !== undefined && parsed.data.classId !== null) {
-      const validClassIds = await verifyExistingClassIds([parsed.data.classId]);
-      if (validClassIds.length === 0) {
+      const [cls] = await db
+        .select({ id: classes.id, name: classes.name })
+        .from(classes)
+        .where(eq(classes.id, parsed.data.classId));
+      if (!cls) {
         return NextResponse.json(
           { error: "Selected class does not exist." },
           { status: 400 }
         );
       }
+      targetClass = cls;
     }
 
     let validStudentIds: number[] | undefined;
@@ -65,11 +67,60 @@ export async function PATCH(
     }
 
     const updated = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(sessions)
+        .where(eq(sessions.id, id));
+      if (!existing) return null;
+
+      let existingClass: { id: number; name: string } | null = null;
+      if (
+        parsed.data.classId === undefined &&
+        existing.classId !== null &&
+        (existing.className === null || existing.title === null)
+      ) {
+        const [cls] = await tx
+          .select({ id: classes.id, name: classes.name })
+          .from(classes)
+          .where(eq(classes.id, existing.classId));
+        existingClass = cls ?? null;
+      }
+
       const updateValues: Partial<typeof sessions.$inferInsert> = {};
-      if (parsed.data.classId !== undefined)
+      if (parsed.data.classId !== undefined) {
         updateValues.classId = parsed.data.classId;
-      if (parsed.data.title !== undefined)
-        updateValues.title = parsed.data.title;
+        if (parsed.data.classId !== null && targetClass) {
+          updateValues.className =
+            parsed.data.className !== undefined
+              ? parsed.data.className
+              : targetClass.name;
+          if (parsed.data.title !== undefined) {
+            updateValues.title = parsed.data.title ?? targetClass.name;
+          } else if (!existing.title) {
+            updateValues.title = targetClass.name;
+          }
+        } else {
+          if (parsed.data.className !== undefined) {
+            updateValues.className = parsed.data.className;
+          } else if (existing.classId !== null) {
+            updateValues.className = null;
+          }
+          if (parsed.data.title !== undefined) {
+            updateValues.title = parsed.data.title;
+          }
+        }
+      } else {
+        if (parsed.data.className !== undefined) {
+          updateValues.className = parsed.data.className;
+        } else if (existing.className === null && existingClass) {
+          updateValues.className = existingClass.name;
+        }
+        if (parsed.data.title !== undefined) {
+          updateValues.title = parsed.data.title;
+        } else if (existing.title === null && existingClass) {
+          updateValues.title = existingClass.name;
+        }
+      }
       if (parsed.data.datetime !== undefined)
         updateValues.datetime = new Date(parsed.data.datetime);
       if (parsed.data.duration !== undefined)
@@ -89,8 +140,7 @@ export async function PATCH(
           .returning();
         row = res;
       } else {
-        const [res] = await tx.select().from(sessions).where(eq(sessions.id, id));
-        row = res;
+        row = existing;
       }
 
       if (!row) return null;
@@ -126,6 +176,7 @@ export async function PATCH(
         session: {
           id: updated.id,
           classId: updated.classId,
+          className: updated.className ?? null,
           title: updated.title ?? null,
           datetime: updated.datetime.toISOString(),
           durationOverride: updated.duration ?? null,

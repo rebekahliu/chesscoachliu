@@ -982,7 +982,7 @@ export async function getStudentDetail(id: number): Promise<{
         return {
           id: s.id,
           classId: s.classId,
-          className: cls?.name ?? null,
+          className: s.className ?? cls?.name ?? null,
           classType: cls?.type ?? null,
           classLocation: cls?.location ?? null,
           classDuration: cls?.duration ?? null,
@@ -1372,7 +1372,7 @@ export async function getSessionsList(): Promise<{
       return {
         id: s.id,
         classId: s.classId,
-        className: cls?.name ?? null,
+        className: s.className ?? cls?.name ?? null,
         classType: cls?.type ?? null,
         classLocation: cls?.location ?? null,
         classDuration: cls?.duration ?? null,
@@ -1609,6 +1609,7 @@ export async function getPaymentsBookkeeping(
       sessions: sessionRows.map((s) => ({
         id: s.id,
         classId: s.classId,
+        className: s.className ?? null,
         title: s.title ?? null,
         datetime: s.datetime,
         duration: s.duration ?? null,
@@ -2027,6 +2028,7 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
         return {
           id: s.id,
           classId: s.classId,
+          className: s.className ?? cls?.name ?? null,
           classScheduleId: s.classScheduleId ?? null,
           scheduleOverrideId: s.scheduleOverrideId ?? null,
           title: s.title ?? null,

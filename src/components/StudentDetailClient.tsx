@@ -3008,10 +3008,22 @@ export default function StudentDetailClient({
                       <td className="tabular">{formatDateTime(sess.datetime)}</td>
                       <td>
                         <strong>
-                          {sess.className ?? sess.title ?? "Deleted class"}
+                          {sess.title ?? sess.className ?? "Deleted class"}
                         </strong>
                         {sess.classType ? (
-                          <span className="sub-text">{sess.classType}</span>
+                          <span className="sub-text">
+                            {sess.className &&
+                            sess.title &&
+                            sess.title !== sess.className
+                              ? `${sess.className} · ${sess.classType}`
+                              : sess.classType}
+                          </span>
+                        ) : sess.classId === null && sess.className ? (
+                          <span className="sub-text">
+                            {sess.title && sess.title !== sess.className
+                              ? `${sess.className} · deleted class`
+                              : "deleted class"}
+                          </span>
                         ) : sess.classId === null && sess.title ? (
                           <span className="sub-text">irregular</span>
                         ) : null}
@@ -3376,7 +3388,7 @@ export default function StudentDetailClient({
                               </td>
                               <td>
                                 <strong>
-                                  {sess.className ?? sess.title ?? "Deleted class"}
+                                  {sess.title ?? sess.className ?? "Deleted class"}
                                 </strong>
                                 {sess.classLocation && (
                                   <span className="sub-text">

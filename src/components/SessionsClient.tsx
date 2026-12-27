@@ -166,7 +166,7 @@ export default function SessionsClient({
     setModalError(null);
     setEditingSession(session);
     setClassId(session.classId !== null ? String(session.classId) : "");
-    setTitle(session.title ?? "");
+    setTitle(session.title ?? session.className ?? "");
     setDateTime(isoToPacificDateTimeInput(session.datetime));
     setDuration(snapToAllowedDuration(session.effectiveDuration));
     setSelectedStudentIds([...session.studentIds]);
@@ -204,15 +204,33 @@ export default function SessionsClient({
 
     setSaving(true);
     try {
-      const payload = {
-        classId: classId ? Number(classId) : null,
-        title: classId ? null : title.trim() || null,
+      const nextClassId = classId ? Number(classId) : null;
+      const nextSelectedClass =
+        nextClassId !== null
+          ? (classes.find((c) => c.id === nextClassId) ?? null)
+          : null;
+      const payload: {
+        classId: number | null;
+        className?: string | null;
+        title: string | null;
+        studentIds: number[];
+        datetime: string;
+        duration: AllowedDuration;
+        pricePerStudent: number | null;
+      } = {
+        classId: nextClassId,
+        title: title.trim() || nextSelectedClass?.name || null,
         studentIds: selectedStudentIds,
         datetime: pacificLocalInputToIso(dateTime),
         duration,
         pricePerStudent:
           trimmedOverride === "" ? null : Number(trimmedOverride),
       };
+      if (nextSelectedClass) {
+        payload.className = nextSelectedClass.name;
+      } else if (editingSession.classId !== null && nextClassId === null) {
+        payload.className = null;
+      }
       const res = await fetch(`/api/sessions/${editingSession.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -369,10 +387,22 @@ export default function SessionsClient({
                     <td className="tabular">{formatDateTime(sess.datetime)}</td>
                     <td>
                       <strong>
-                        {sess.className ?? sess.title ?? "Deleted class"}
+                        {sess.title ?? sess.className ?? "Deleted class"}
                       </strong>
                       {sess.classType ? (
-                        <span className="sub-text">{sess.classType}</span>
+                        <span className="sub-text">
+                          {sess.className &&
+                          sess.title &&
+                          sess.title !== sess.className
+                            ? `${sess.className} · ${sess.classType}`
+                            : sess.classType}
+                        </span>
+                      ) : sess.classId === null && sess.className ? (
+                        <span className="sub-text">
+                          {sess.title && sess.title !== sess.className
+                            ? `${sess.className} · deleted class`
+                            : "deleted class"}
+                        </span>
                       ) : sess.classId === null && sess.title ? (
                         <span className="sub-text">irregular</span>
                       ) : null}
@@ -482,8 +512,8 @@ export default function SessionsClient({
                   Edit Session
                 </h2>
                 <div className="sub-text tabular">
-                  {editingSession.className ??
-                    editingSession.title ??
+                  {editingSession.title ??
+                    editingSession.className ??
                     "Deleted class"}{" "}
                   · {formatDateTime(editingSession.datetime)}
                 </div>
@@ -534,7 +564,23 @@ export default function SessionsClient({
                     id="edit-sess-class"
                     className="select"
                     value={classId}
-                    onChange={(e) => setClassId(e.target.value)}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      const prevClass =
+                        classes.find((c) => String(c.id) === classId) ?? null;
+                      const nextClass =
+                        classes.find((c) => String(c.id) === nextVal) ?? null;
+                      setClassId(nextVal);
+                      const trimmedTitle = title.trim();
+                      if (
+                        nextClass &&
+                        (!trimmedTitle ||
+                          trimmedTitle === prevClass?.name ||
+                          trimmedTitle === editingSession.className)
+                      ) {
+                        setTitle(nextClass.name);
+                      }
+                    }}
                   >
                     <option value="">None (ad-hoc / irregular)</option>
                     {classes.map((cls) => (
@@ -559,22 +605,22 @@ export default function SessionsClient({
                   />
                 </div>
 
-                {!classId && (
-                  <div className="form-field form-field-full">
-                    <label htmlFor="edit-sess-title" className="form-label">
-                      Title
-                    </label>
-                    <input
-                      id="edit-sess-title"
-                      type="text"
-                      maxLength={120}
-                      className="input"
-                      placeholder="e.g. Makeup lesson / Private prep"
-                      value={title}
-                      onChange={(e) => setTitle(e.target.value)}
-                    />
-                  </div>
-                )}
+                <div className="form-field form-field-full">
+                  <label htmlFor="edit-sess-title" className="form-label">
+                    Title
+                  </label>
+                  <input
+                    id="edit-sess-title"
+                    type="text"
+                    maxLength={120}
+                    className="input"
+                    placeholder={
+                      selectedClass?.name ?? "e.g. Makeup lesson / Private prep"
+                    }
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                  />
+                </div>
 
                 <div className="form-field">
                   <label htmlFor="edit-sess-rate" className="form-label">

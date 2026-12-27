@@ -162,6 +162,7 @@ function toLoggedSessionDto(
 ): CalendarLoggedSessionDto {
   return {
     id: session.id,
+    className: session.className ?? null,
     title: session.title ?? null,
     datetime: session.datetime,
     durationOverride: session.durationOverride,
@@ -766,8 +767,9 @@ export function resolveWeekCalendar(
       );
       const startMin = item.pacific.minutesFromMidnight;
       const endMin = Math.min(1440, startMin + duration);
+      const savedClassName = item.session.className?.trim() || cls?.name || null;
       const title =
-        item.session.title?.trim() || cls?.name || "Logged Session";
+        item.session.title?.trim() || savedClassName || "Logged Session";
 
       targetDay.events.push({
         key: `logged-${item.session.id}`,
@@ -780,7 +782,7 @@ export function resolveWeekCalendar(
         duration,
         title,
         classId: item.session.classId,
-        className: cls?.name ?? null,
+        className: savedClassName,
         classType: cls?.type ?? "irregular",
         classScheduleId: item.session.classScheduleId,
         studentId: null,

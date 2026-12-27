@@ -50,19 +50,38 @@ export async function PATCH(
       updateValues.duration = parsed.data.duration;
 
     const result = await db.transaction(async (tx) => {
-      if (parsed.data.duration !== undefined) {
+      if (
+        parsed.data.duration !== undefined ||
+        parsed.data.name !== undefined
+      ) {
         const [existing] = await tx
-          .select({ duration: classes.duration })
+          .select({ name: classes.name, duration: classes.duration })
           .from(classes)
           .where(eq(classes.id, id));
         if (!existing) {
           return null;
         }
-        if (existing.duration !== parsed.data.duration) {
+        if (
+          parsed.data.duration !== undefined &&
+          existing.duration !== parsed.data.duration
+        ) {
           await tx
             .update(sessions)
             .set({ duration: existing.duration })
             .where(and(eq(sessions.classId, id), isNull(sessions.duration)));
+        }
+        if (
+          parsed.data.name !== undefined &&
+          existing.name !== parsed.data.name
+        ) {
+          await tx
+            .update(sessions)
+            .set({ className: existing.name })
+            .where(and(eq(sessions.classId, id), isNull(sessions.className)));
+          await tx
+            .update(sessions)
+            .set({ title: existing.name })
+            .where(and(eq(sessions.classId, id), isNull(sessions.title)));
         }
       }
 
@@ -175,10 +194,40 @@ export async function DELETE(
 
   try {
     const db = getDb();
-    const [deleted] = await db
-      .delete(classes)
-      .where(eq(classes.id, id))
-      .returning({ id: classes.id });
+    const deleted = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select({
+          id: classes.id,
+          name: classes.name,
+          duration: classes.duration,
+        })
+        .from(classes)
+        .where(eq(classes.id, id));
+
+      if (!existing) {
+        return null;
+      }
+
+      await tx
+        .update(sessions)
+        .set({ className: existing.name })
+        .where(and(eq(sessions.classId, id), isNull(sessions.className)));
+      await tx
+        .update(sessions)
+        .set({ title: existing.name })
+        .where(and(eq(sessions.classId, id), isNull(sessions.title)));
+      await tx
+        .update(sessions)
+        .set({ duration: existing.duration })
+        .where(and(eq(sessions.classId, id), isNull(sessions.duration)));
+
+      const [row] = await tx
+        .delete(classes)
+        .where(eq(classes.id, id))
+        .returning({ id: classes.id });
+
+      return row ?? null;
+    });
 
     if (!deleted) {
       return NextResponse.json({ error: "Class not found." }, { status: 404 });
