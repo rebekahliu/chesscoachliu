@@ -71,7 +71,7 @@ export async function POST(request: Request) {
           household: {
             id: created.id,
             parentNames: created.parentNames,
-            label: formatHouseholdLabel(created.parentNames),
+            label: formatHouseholdLabel(created.parentNames, [st.name]),
             students: [{ id: st.id, name: st.name, isActive: st.isActive }],
           },
         };

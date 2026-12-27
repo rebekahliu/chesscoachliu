@@ -82,7 +82,7 @@ function statusSortRank(status: BalanceStatus): number {
 }
 
 function formatHouseholdOptionLabel(h: HouseholdOptionDto): string {
-  if (h.students.length === 0) return h.label;
+  if (h.parentNames.length === 0 || h.students.length === 0) return h.label;
   return `${h.label} — ${h.students.map((s) => s.name).join(", ")}`;
 }
 
@@ -326,6 +326,9 @@ export default function PaymentsClient({
           ? Math.abs(presetHousehold.endingBalance).toFixed(2)
           : ""
       );
+      setPaySource(
+        presetHousehold.parentNames.length === 0 ? "cash" : "zelle"
+      );
     } else {
       const def = defaultHouseholdOption;
       setPayHouseholdId(def ? String(def.id) : "");
@@ -333,8 +336,8 @@ export default function PaymentsClient({
         def && def.parentNames.length === 1 ? def.parentNames[0] : ""
       );
       setPayAmount("");
+      setPaySource(def && def.parentNames.length === 0 ? "cash" : "zelle");
     }
-    setPaySource("zelle");
     setPayDateTime(defaultDateTimeForMonth(selectedMonth, currentMonth));
     setPayNote("");
     setPayModalOpen(true);
@@ -837,7 +840,9 @@ export default function PaymentsClient({
                       </strong>
                       {row.students.length > 0 ? (
                         <span className="sub-text">
-                          {row.students.map((st) => st.name).join(", ")}
+                          {row.parentNames.length === 0
+                            ? "Cash / no parent listed"
+                            : row.students.map((st) => st.name).join(", ")}
                         </span>
                       ) : (
                         <span className="sub-text">No students linked</span>
@@ -1544,6 +1549,11 @@ export default function PaymentsClient({
                             ? hh.parentNames[0]
                             : ""
                         );
+                        if (editingPaymentId === null && hh) {
+                          setPaySource(
+                            hh.parentNames.length === 0 ? "cash" : "zelle"
+                          );
+                        }
                       }}
                     >
                       <option value="">Select a household…</option>

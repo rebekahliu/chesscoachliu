@@ -344,10 +344,8 @@ export const parentNamesSchema = z
     z
       .string({ error: "Parent name must be a string." })
       .trim()
-      .min(1, "Parent name cannot be empty.")
       .max(120, "Parent name must be 120 characters or fewer.")
   )
-  .min(1, "Enter at least one parent name.")
   .max(10, "A household can list at most 10 parent names.")
   .transform((names) => {
     const seen = new Set<string>();
@@ -361,13 +359,10 @@ export const parentNamesSchema = z
       }
     }
     return deduped;
-  })
-  .refine((names) => names.length >= 1, {
-    message: "Enter at least one parent name.",
   });
 
 export const householdCreateSchema = z.object({
-  parentNames: parentNamesSchema,
+  parentNames: parentNamesSchema.default([]),
   studentId: z
     .number({ error: "Student must be a number." })
     .int("Student must be a whole number.")

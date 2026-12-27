@@ -1,8 +1,8 @@
 import { metric } from "@vercel/functions";
-import { count, eq } from "drizzle-orm";
+import { asc, count, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { households, payments } from "@/db/schema";
+import { households, payments, students } from "@/db/schema";
 import {
   databaseErrorResponse,
   ensureDatabaseConfigured,
@@ -57,6 +57,12 @@ export async function PATCH(
       );
     }
 
+    const linkedStudents = await db
+      .select({ name: students.name })
+      .from(students)
+      .where(eq(students.householdId, id))
+      .orderBy(asc(students.name));
+
     metric("households.updated", 1, { outcome: "success" });
 
     return NextResponse.json(
@@ -64,7 +70,10 @@ export async function PATCH(
         household: {
           id: updated.id,
           parentNames: updated.parentNames,
-          label: formatHouseholdLabel(updated.parentNames),
+          label: formatHouseholdLabel(
+            updated.parentNames,
+            linkedStudents.map((s) => s.name)
+          ),
         },
       },
       { status: 200 }

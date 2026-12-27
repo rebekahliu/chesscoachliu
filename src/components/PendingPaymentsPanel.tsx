@@ -53,7 +53,7 @@ function matchReasonLabel(reason: string | null): string | null {
 }
 
 function formatHouseholdOptionLabel(h: HouseholdOptionDto): string {
-  if (h.students.length === 0) return h.label;
+  if (h.parentNames.length === 0 || h.students.length === 0) return h.label;
   return `${h.label} (${h.students.map((s) => s.name).join(", ")})`;
 }
 

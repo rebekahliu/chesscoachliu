@@ -756,12 +756,18 @@ function buildHouseholdOptions(
     list.sort((a, b) => a.name.localeCompare(b.name));
   }
   return householdRows
-    .map((hh) => ({
-      id: hh.id,
-      parentNames: hh.parentNames,
-      label: formatHouseholdLabel(hh.parentNames),
-      students: studentsByHh.get(hh.id) ?? [],
-    }))
+    .map((hh) => {
+      const hhStudents = studentsByHh.get(hh.id) ?? [];
+      return {
+        id: hh.id,
+        parentNames: hh.parentNames,
+        label: formatHouseholdLabel(
+          hh.parentNames,
+          hhStudents.map((s) => s.name)
+        ),
+        students: hhStudents,
+      };
+    })
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
@@ -2152,9 +2158,10 @@ export async function getPendingIncomingPaymentsData(): Promise<{
           .limit(500),
       ]);
 
+    const householdOptions = buildHouseholdOptions(householdRows, studentRows);
     const labelByHhId = new Map<number, string>();
-    for (const hh of householdRows) {
-      labelByHhId.set(hh.id, formatHouseholdLabel(hh.parentNames));
+    for (const hh of householdOptions) {
+      labelByHhId.set(hh.id, hh.label);
     }
 
     const payerDtos: HouseholdPayerDto[] = payerRows.map((p) => ({

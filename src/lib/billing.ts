@@ -16,9 +16,19 @@ import type {
 export const COACH_TIMEZONE =
   process.env.NEXT_PUBLIC_COACH_TIMEZONE?.trim() || "America/Los_Angeles";
 
-export function formatHouseholdLabel(parentNames: string[]): string {
-  const cleaned = parentNames.map((n) => n.trim()).filter(Boolean);
-  return cleaned.length > 0 ? cleaned.join(" & ") : "Unnamed Household";
+export function formatHouseholdLabel(
+  parentNames: string[],
+  studentNames: string[] = []
+): string {
+  const cleanedParents = parentNames.map((n) => n.trim()).filter(Boolean);
+  if (cleanedParents.length > 0) {
+    return cleanedParents.join(" & ");
+  }
+  const cleanedStudents = studentNames.map((n) => n.trim()).filter(Boolean);
+  if (cleanedStudents.length > 0) {
+    return `${cleanedStudents.join(" & ")} Household`;
+  }
+  return "Unnamed Household";
 }
 
 export function toCents(amount: number): number {
@@ -244,10 +254,9 @@ export function computeMonthlyBookkeeping(
     ? input.selectedMonth
     : currentMonth;
 
-  const householdLabelById = new Map<number, string>();
+  const validHouseholdIds = new Set(input.households.map((hh) => hh.id));
   const studentsByHousehold = new Map<number, StudentOptionItem[]>();
   for (const hh of input.households) {
-    householdLabelById.set(hh.id, formatHouseholdLabel(hh.parentNames));
     studentsByHousehold.set(hh.id, []);
   }
 
@@ -257,7 +266,7 @@ export function computeMonthlyBookkeeping(
   >();
   for (const st of input.students) {
     const validHouseholdId =
-      st.householdId !== null && householdLabelById.has(st.householdId)
+      st.householdId !== null && validHouseholdIds.has(st.householdId)
         ? st.householdId
         : null;
     const info = {
@@ -275,6 +284,17 @@ export function computeMonthlyBookkeeping(
   }
   for (const list of studentsByHousehold.values()) {
     list.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  const householdLabelById = new Map<number, string>();
+  for (const hh of input.households) {
+    const hhStudentNames = (studentsByHousehold.get(hh.id) ?? []).map(
+      (s) => s.name
+    );
+    householdLabelById.set(
+      hh.id,
+      formatHouseholdLabel(hh.parentNames, hhStudentNames)
+    );
   }
 
   const classById = new Map<
@@ -530,7 +550,11 @@ export function computeMonthlyBookkeeping(
     return {
       householdId: hh.id,
       householdLabel:
-        householdLabelById.get(hh.id) ?? formatHouseholdLabel(hh.parentNames),
+        householdLabelById.get(hh.id) ??
+        formatHouseholdLabel(
+          hh.parentNames,
+          hhStudents.map((s) => s.name)
+        ),
       parentNames: hh.parentNames,
       students: hhStudents,
       hasActiveStudent,

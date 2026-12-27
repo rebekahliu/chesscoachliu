@@ -179,7 +179,11 @@ export default function StudentDetailClient({
       ? student.household.parentNames[0]
       : ""
   );
-  const [paymentSource, setPaymentSource] = useState<PaymentSource>("zelle");
+  const [paymentSource, setPaymentSource] = useState<PaymentSource>(() =>
+    student.household && student.household.parentNames.length === 0
+      ? "cash"
+      : "zelle"
+  );
   const [paymentDateTime, setPaymentDateTime] = useState(() =>
     toLocalDateTimeInputValue()
   );
@@ -889,10 +893,6 @@ export default function StudentDetailClient({
     e.preventDefault();
     setHouseholdError(null);
     const cleaned = parentNameInputs.map((n) => n.trim()).filter(Boolean);
-    if (cleaned.length === 0) {
-      setHouseholdError("Enter at least one parent name.");
-      return;
-    }
     setHouseholdBusy(true);
     try {
       const res = await fetch("/api/households", {
@@ -910,6 +910,7 @@ export default function StudentDetailClient({
       }
       setHouseholdMode("view");
       setPaymentPayerName(cleaned.length === 1 ? cleaned[0] : "");
+      setPaymentSource(cleaned.length === 0 ? "cash" : "zelle");
       router.refresh();
     } catch {
       setHouseholdError("Network error while creating household.");
@@ -923,10 +924,6 @@ export default function StudentDetailClient({
     if (!student.household) return;
     setHouseholdError(null);
     const cleaned = parentNameInputs.map((n) => n.trim()).filter(Boolean);
-    if (cleaned.length === 0) {
-      setHouseholdError("Enter at least one parent name.");
-      return;
-    }
     setHouseholdBusy(true);
     try {
       const res = await fetch(`/api/households/${student.household.id}`, {
@@ -941,6 +938,8 @@ export default function StudentDetailClient({
       }
       setHouseholdMode("view");
       if (cleaned.length === 1) setPaymentPayerName(cleaned[0]);
+      else if (cleaned.length === 0) setPaymentPayerName("");
+      setPaymentSource(cleaned.length === 0 ? "cash" : "zelle");
       router.refresh();
     } catch {
       setHouseholdError("Network error while updating parent names.");
@@ -1581,8 +1580,9 @@ export default function StudentDetailClient({
                     {student.household.label}
                   </strong>
                   <span className="badge badge-neutral badge-compact">
-                    {student.household.parentNames.length} parent
-                    {student.household.parentNames.length === 1 ? "" : "s"}
+                    {student.household.parentNames.length === 0
+                      ? "Cash / no parent"
+                      : `${student.household.parentNames.length} parent${student.household.parentNames.length === 1 ? "" : "s"}`}
                   </span>
                 </div>
                 <div
@@ -1718,10 +1718,9 @@ export default function StudentDetailClient({
                   <input
                     type="text"
                     className="input"
-                    placeholder={`Parent ${idx + 1} full name (e.g. Chiao Sun)`}
+                    placeholder={`Parent ${idx + 1} full name (optional — leave blank for cash-only)`}
                     aria-label={`Parent ${idx + 1} name`}
                     maxLength={120}
-                    required={idx === 0}
                     value={val}
                     onChange={(e) =>
                       setParentNameInputs((prev) =>
@@ -1813,7 +1812,7 @@ export default function StudentDetailClient({
                 .map((h) => (
                   <option key={h.id} value={String(h.id)}>
                     {h.label}
-                    {h.students.length > 0
+                    {h.parentNames.length > 0 && h.students.length > 0
                       ? ` (${h.students.map((s) => s.name).join(", ")})`
                       : ""}
                   </option>

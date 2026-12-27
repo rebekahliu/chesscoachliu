@@ -69,7 +69,9 @@ export default function HouseholdBillingModal({
   const [payerName, setPayerName] = useState(() =>
     householdRow.parentNames.length === 1 ? householdRow.parentNames[0] : ""
   );
-  const [source, setSource] = useState<PaymentSource>("zelle");
+  const defaultSource: PaymentSource =
+    householdRow.parentNames.length === 0 ? "cash" : "zelle";
+  const [source, setSource] = useState<PaymentSource>(defaultSource);
   const [dateTime, setDateTime] = useState(() =>
     defaultDateTimeForMonth(selectedMonth, currentMonth)
   );
@@ -122,10 +124,6 @@ export default function HouseholdBillingModal({
     setError(null);
     setSuccessMsg(null);
     const cleaned = parentInputs.map((n) => n.trim()).filter(Boolean);
-    if (cleaned.length === 0) {
-      setError("Enter at least one parent name.");
-      return;
-    }
     setSavingParents(true);
     try {
       const res = await fetch(`/api/households/${householdRow.householdId}`, {
@@ -171,7 +169,7 @@ export default function HouseholdBillingModal({
         ? Math.abs(householdRow.endingBalance).toFixed(2)
         : ""
     );
-    setSource("zelle");
+    setSource(defaultSource);
     setDateTime(defaultDateTimeForMonth(selectedMonth, currentMonth));
   }
 
@@ -402,10 +400,9 @@ export default function HouseholdBillingModal({
                       <input
                         type="text"
                         className="input"
-                        placeholder={`Parent ${idx + 1} full name`}
+                        placeholder={`Parent ${idx + 1} full name (optional)`}
                         aria-label={`Parent ${idx + 1} name`}
                         maxLength={120}
-                        required={idx === 0}
                         value={val}
                         onChange={(e) => updateParentInput(idx, e.target.value)}
                       />
