@@ -13,15 +13,17 @@ import {
   formatShortDate,
   formatShortSyncError,
   formatSupplementMonth,
+  getGradeSortKey,
   getRatingRecencyTier,
   getSyncFreshnessTier,
 } from "@/lib/format";
-import type {
-  ClassDto,
-  DatabaseStatus,
-  RatingSyncResultDto,
-  StudentGender,
-  StudentSummaryDto,
+import {
+  STUDENT_GRADE_SUGGESTIONS,
+  type ClassDto,
+  type DatabaseStatus,
+  type RatingSyncResultDto,
+  type StudentGender,
+  type StudentSummaryDto,
 } from "@/lib/types";
 
 interface Props {
@@ -34,6 +36,8 @@ interface Props {
 type SortKey =
   | "name"
   | "age"
+  | "grade"
+  | "city"
   | "uscfLive"
   | "uscfChange"
   | "uscfOfficial"
@@ -96,6 +100,8 @@ interface StudentFormState {
   chessComId: string;
   startDate: string;
   birthday: string;
+  grade: string;
+  city: string;
   classIds: number[];
 }
 
@@ -107,6 +113,8 @@ const EMPTY_FORM: StudentFormState = {
   chessComId: "",
   startDate: "",
   birthday: "",
+  grade: "",
+  city: "",
   classIds: [],
 };
 
@@ -200,6 +208,10 @@ function getSortValue(student: StudentSummaryDto, key: SortKey): string | number
       return student.name.toLowerCase();
     case "age":
       return computeAge(student.birthday);
+    case "grade":
+      return getGradeSortKey(student.grade);
+    case "city":
+      return student.city ? student.city.toLowerCase() : null;
     case "uscfLive":
       return student.latestUscfCurrent?.rating ?? null;
     case "uscfOfficial":
@@ -257,6 +269,14 @@ export default function StudentSummaryClient({
     () => initialStudents.filter((s) => s.isActive),
     [initialStudents]
   );
+  const existingCities = useMemo(() => {
+    const cities = new Set<string>();
+    for (const s of initialStudents) {
+      const c = s.city?.trim();
+      if (c) cities.add(c);
+    }
+    return [...cities].sort((a, b) => a.localeCompare(b));
+  }, [initialStudents]);
   const inactiveStudents = useMemo(
     () => initialStudents.filter((s) => !s.isActive),
     [initialStudents]
@@ -408,14 +428,19 @@ export default function StudentSummaryClient({
         return false;
       }
       if (!q) return true;
+      const matchesGradeOrCity =
+        (s.grade?.toLowerCase().includes(q) ?? false) ||
+        (s.city?.toLowerCase().includes(q) ?? false);
       if (statusView === "inactive") {
         return (
           s.name.toLowerCase().includes(q) ||
+          matchesGradeOrCity ||
           (s.uscfId?.toLowerCase().includes(q) ?? false)
         );
       }
       return (
         s.name.toLowerCase().includes(q) ||
+        matchesGradeOrCity ||
         (s.uscfId?.toLowerCase().includes(q) ?? false) ||
         (s.chessComId?.toLowerCase().includes(q) ?? false)
       );
@@ -466,7 +491,14 @@ export default function StudentSummaryClient({
       setSortDir((d) => (d === "asc" ? "desc" : "asc"));
     } else {
       setSortKey(nextKey);
-      setSortDir(nextKey === "name" || nextKey === "classes" ? "asc" : "desc");
+      setSortDir(
+        nextKey === "name" ||
+          nextKey === "grade" ||
+          nextKey === "city" ||
+          nextKey === "classes"
+          ? "asc"
+          : "desc"
+      );
     }
   }
 
@@ -503,6 +535,8 @@ export default function StudentSummaryClient({
       chessComId: form.isActive ? form.chessComId.trim() || null : null,
       startDate: form.startDate || null,
       birthday: form.birthday || null,
+      grade: form.grade.trim() || null,
+      city: form.city.trim() || null,
       classIds: form.isActive ? form.classIds : [],
     };
 
@@ -841,8 +875,8 @@ export default function StudentSummaryClient({
             className="input"
             placeholder={
               statusView === "inactive"
-                ? "Search by name or USCF ID…"
-                : "Search by name, USCF ID, or chess.com ID…"
+                ? "Search by name, city, grade, or USCF ID…"
+                : "Search by name, city, grade, USCF ID, or chess.com ID…"
             }
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -1142,6 +1176,15 @@ export default function StudentSummaryClient({
                     <button
                       type="button"
                       className="th-sort-btn"
+                      onClick={() => handleSort("grade")}
+                    >
+                      Grade{sortIndicator("grade")}
+                    </button>
+                  </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
                       onClick={() => handleSort("uscfLive")}
                     >
                       USCF Live{sortIndicator("uscfLive")}
@@ -1193,6 +1236,15 @@ export default function StudentSummaryClient({
                       onClick={() => handleSort("classes")}
                     >
                       Classes{sortIndicator("classes")}
+                    </button>
+                  </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
+                      onClick={() => handleSort("city")}
+                    >
+                      City{sortIndicator("city")}
                     </button>
                   </th>
                 </tr>
@@ -1396,6 +1448,13 @@ export default function StudentSummaryClient({
                       >
                         {age !== null ? (
                           age
+                        ) : (
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
+                        )}
+                      </td>
+                      <td>
+                        {student.grade ? (
+                          student.grade
                         ) : (
                           <span style={{ color: "var(--ink-muted)" }}>—</span>
                         )}
@@ -1701,6 +1760,13 @@ export default function StudentSummaryClient({
                           )}
                         </div>
                       </td>
+                      <td>
+                        {student.city ? (
+                          student.city
+                        ) : (
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
@@ -1874,6 +1940,58 @@ export default function StudentSummaryClient({
                         }))
                       }
                     />
+                  </div>
+
+                  <div className="form-field">
+                    <label htmlFor="s-grade" className="form-label">
+                      Grade
+                    </label>
+                    <input
+                      id="s-grade"
+                      type="text"
+                      className="input"
+                      list="student-grade-suggestions"
+                      value={form.grade}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          grade: e.target.value,
+                        }))
+                      }
+                      placeholder="e.g. K, 3, 8"
+                    />
+                    <datalist id="student-grade-suggestions">
+                      {STUDENT_GRADE_SUGGESTIONS.map((g) => (
+                        <option key={g} value={g} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div className="form-field">
+                    <label htmlFor="s-city" className="form-label">
+                      City
+                    </label>
+                    <input
+                      id="s-city"
+                      type="text"
+                      className="input"
+                      list="student-city-suggestions"
+                      value={form.city}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          city: e.target.value,
+                        }))
+                      }
+                      placeholder="e.g. Cupertino"
+                    />
+                    {existingCities.length > 0 && (
+                      <datalist id="student-city-suggestions">
+                        {existingCities.map((c) => (
+                          <option key={c} value={c} />
+                        ))}
+                      </datalist>
+                    )}
                   </div>
 
                   {form.isActive && (

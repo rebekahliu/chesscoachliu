@@ -1,3 +1,4 @@
+import { metric } from "@vercel/functions";
 import { connection, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { studentClasses, students } from "@/db/schema";
@@ -50,6 +51,7 @@ export async function POST(request: Request) {
   if (unconfigured) return unconfigured;
 
   try {
+    const startedAt = performance.now();
     const db = getDb();
     const isActive = parsed.data.isActive;
     const requestedClassIds = isActive ? parsed.data.classIds : [];
@@ -72,6 +74,8 @@ export async function POST(request: Request) {
           chessComId: parsed.data.chessComId ?? null,
           startDate: parsed.data.startDate ?? null,
           birthday: parsed.data.birthday ?? null,
+          grade: parsed.data.grade ?? null,
+          city: parsed.data.city ?? null,
         })
         .returning();
 
@@ -85,6 +89,11 @@ export async function POST(request: Request) {
       }
 
       return row;
+    });
+
+    metric("students.created", 1, { outcome: "success" });
+    metric("students.create.duration_ms", performance.now() - startedAt, {
+      outcome: "success",
     });
 
     return NextResponse.json(
@@ -102,6 +111,8 @@ export async function POST(request: Request) {
           chessComSyncError: null,
           startDate: created.startDate,
           birthday: created.birthday,
+          grade: created.grade,
+          city: created.city,
           classIds: validClassIds,
           createdAt: created.createdAt.toISOString(),
         },
@@ -109,6 +120,7 @@ export async function POST(request: Request) {
       { status: 201 }
     );
   } catch (err) {
+    metric("students.created", 1, { outcome: "error" });
     return databaseErrorResponse(err);
   }
 }

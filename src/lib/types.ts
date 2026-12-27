@@ -4,6 +4,26 @@ export type RatingSource = (typeof RATING_SOURCES)[number];
 export const STUDENT_GENDERS = ["male", "female"] as const;
 export type StudentGender = (typeof STUDENT_GENDERS)[number];
 
+export const STUDENT_GRADE_SUGGESTIONS = [
+  "Pre-K",
+  "TK",
+  "K",
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9",
+  "10",
+  "11",
+  "12",
+  "College",
+  "Adult",
+] as const;
+
 export const CLASS_LOCATIONS = ["online", "in person"] as const;
 export type ClassLocation = (typeof CLASS_LOCATIONS)[number];
 
@@ -296,6 +316,8 @@ export interface StudentSummaryDto {
   chessComSyncError: string | null;
   startDate: string | null;
   birthday: string | null;
+  grade: string | null;
+  city: string | null;
   classIds: number[];
   classes: RefItem[];
   latestUscfRating: number | null;
@@ -323,6 +345,8 @@ export interface StudentDetailDto {
   chessComSyncError: string | null;
   startDate: string | null;
   birthday: string | null;
+  grade: string | null;
+  city: string | null;
   classIds: number[];
   classes: ClassDto[];
   allClasses: ClassDto[];

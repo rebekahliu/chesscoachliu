@@ -16,7 +16,7 @@ Defined in `src/db/schema.ts` with SQL migrations in `drizzle/`:
 
 | Table | Columns |
 | :--- | :--- |
-| `students` | `id`, `name`, `uscf_id`, `chess_com_id`, `start_date`, `birthday`, `created_at` |
+| `students` | `id`, `name`, `uscf_id`, `chess_com_id`, `start_date`, `birthday`, `grade`, `city`, `created_at` |
 | `classes` | `id`, `name`, `type`, `location`, `capacity`, `duration`, `created_at` |
 | `student_classes` | `student_id` (FK), `class_id` (FK) — Student enrolled class IDs |
 | `ratings` | `id`, `student_id` (FK), `source` (`USCF` \| `USCF Official` \| `chess.com`), `rating`, `supplement_date`, `is_provisional`, `provisional_games`, `recorded_at` |

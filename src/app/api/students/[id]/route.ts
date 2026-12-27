@@ -1,3 +1,4 @@
+import { metric } from "@vercel/functions";
 import { eq } from "drizzle-orm";
 import { connection, NextResponse } from "next/server";
 import { getDb } from "@/db";
@@ -64,6 +65,7 @@ export async function PATCH(
   const unconfigured = ensureDatabaseConfigured();
   if (unconfigured) return unconfigured;
 
+  const startedAt = performance.now();
   try {
     const db = getDb();
     let validClassIds: number[] | undefined;
@@ -102,6 +104,8 @@ export async function PATCH(
         updateValues.startDate = parsed.data.startDate;
       if (parsed.data.birthday !== undefined)
         updateValues.birthday = parsed.data.birthday;
+      if (parsed.data.grade !== undefined) updateValues.grade = parsed.data.grade;
+      if (parsed.data.city !== undefined) updateValues.city = parsed.data.city;
 
       const nextIsActive = parsed.data.isActive ?? existing.isActive;
       if (existing.isActive && !nextIsActive) {
@@ -158,11 +162,24 @@ export async function PATCH(
     });
 
     if (!updated) {
+      metric("students.updated", 1, { outcome: "not_found" });
+      metric("students.update.duration_ms", performance.now() - startedAt, {
+        outcome: "not_found",
+      });
       return NextResponse.json({ error: "Student not found." }, { status: 404 });
     }
 
+    metric("students.updated", 1, { outcome: "success" });
+    metric("students.update.duration_ms", performance.now() - startedAt, {
+      outcome: "success",
+    });
+
     return NextResponse.json({ student: updated }, { status: 200 });
   } catch (err) {
+    metric("students.updated", 1, { outcome: "error" });
+    metric("students.update.duration_ms", performance.now() - startedAt, {
+      outcome: "error",
+    });
     return databaseErrorResponse(err);
   }
 }

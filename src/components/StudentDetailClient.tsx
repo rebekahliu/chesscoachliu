@@ -32,6 +32,7 @@ import {
   PAYMENT_SOURCES,
   RATING_SOURCES,
   STANDING_TYPE_SUGGESTIONS,
+  STUDENT_GRADE_SUGGESTIONS,
   type PaymentSource,
   type RatingDto,
   type RatingSource,
@@ -91,6 +92,8 @@ export default function StudentDetailClient({
     chessComId: student.chessComId ?? "",
     startDate: student.startDate ?? "",
     birthday: student.birthday ?? "",
+    grade: student.grade ?? "",
+    city: student.city ?? "",
     classIds: student.classIds,
   });
 
@@ -211,6 +214,8 @@ export default function StudentDetailClient({
       chessComId: student.chessComId ?? "",
       startDate: student.startDate ?? "",
       birthday: student.birthday ?? "",
+      grade: student.grade ?? "",
+      city: student.city ?? "",
       classIds: [...student.classIds],
     });
     setEditingProfile(true);
@@ -236,6 +241,8 @@ export default function StudentDetailClient({
       uscfId: profileForm.uscfId.trim() || null,
       startDate: profileForm.startDate || null,
       birthday: profileForm.birthday || null,
+      grade: profileForm.grade.trim() || null,
+      city: profileForm.city.trim() || null,
       classIds: profileForm.isActive ? profileForm.classIds : [],
     };
     if (profileForm.isActive) {
@@ -706,6 +713,42 @@ export default function StudentDetailClient({
                   }
                 />
               </div>
+              <div className="form-field">
+                <label htmlFor="p-grade" className="form-label">
+                  Grade
+                </label>
+                <input
+                  id="p-grade"
+                  type="text"
+                  className="input"
+                  list="profile-grade-suggestions"
+                  value={profileForm.grade}
+                  onChange={(e) =>
+                    setProfileForm((p) => ({ ...p, grade: e.target.value }))
+                  }
+                  placeholder="e.g. K, 3, 8"
+                />
+                <datalist id="profile-grade-suggestions">
+                  {STUDENT_GRADE_SUGGESTIONS.map((g) => (
+                    <option key={g} value={g} />
+                  ))}
+                </datalist>
+              </div>
+              <div className="form-field">
+                <label htmlFor="p-city" className="form-label">
+                  City
+                </label>
+                <input
+                  id="p-city"
+                  type="text"
+                  className="input"
+                  value={profileForm.city}
+                  onChange={(e) =>
+                    setProfileForm((p) => ({ ...p, city: e.target.value }))
+                  }
+                  placeholder="e.g. Cupertino"
+                />
+              </div>
               {profileForm.isActive && (
                 <div className="form-field form-field-full">
                   <span className="form-label">Enrolled Classes</span>
@@ -814,6 +857,12 @@ export default function StudentDetailClient({
                   <span>
                     Start Date:{" "}
                     <strong>{formatDateOnly(student.startDate)}</strong>
+                  </span>
+                  <span>
+                    Grade: <strong>{student.grade ?? "—"}</strong>
+                  </span>
+                  <span>
+                    City: <strong>{student.city ?? "—"}</strong>
                   </span>
                 </div>
                 {student.isActive ? (

@@ -235,6 +235,30 @@ export function formatGenderLabel(
   return "—";
 }
 
+export function getGradeSortKey(
+  grade: string | null | undefined
+): string | null {
+  if (!grade) return null;
+  const norm = grade.trim().toLowerCase();
+  if (!norm) return null;
+  if (norm === "pre-k" || norm === "prek" || norm === "pre k") return "0000";
+  if (norm === "tk" || norm === "transitional kindergarten") return "0001";
+  if (norm === "k" || norm === "kindergarten") return "0002";
+  const match = norm.match(
+    /^(?:grade\s*)?(\d{1,2})(?:st|nd|rd|th)?(?:\s*grade)?$/
+  );
+  if (match) {
+    return String(2 + Number(match[1])).padStart(4, "0");
+  }
+  if (norm === "college" || norm === "undergrad" || norm === "university") {
+    return "0020";
+  }
+  if (norm === "adult" || norm === "grad" || norm === "graduated") {
+    return "0021";
+  }
+  return `9999:${norm}`;
+}
+
 export function formatPacificDateTime(
   isoDateTime: string | null | undefined
 ): string {

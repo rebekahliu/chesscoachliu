@@ -82,6 +82,8 @@ export const studentInputSchema = z.object({
   chessComId: nullableTrimmedString(60, "chess.com ID"),
   startDate: isoDateString("Start date"),
   birthday: isoDateString("Birthday"),
+  grade: nullableTrimmedString(30, "Grade"),
+  city: nullableTrimmedString(80, "City"),
   classIds: uniquePositiveIntArray("Class ID").optional().default([]),
 });
 
@@ -99,6 +101,8 @@ export const studentPatchSchema = z
     chessComId: nullableTrimmedString(60, "chess.com ID"),
     startDate: isoDateString("Start date"),
     birthday: isoDateString("Birthday"),
+    grade: nullableTrimmedString(30, "Grade"),
+    city: nullableTrimmedString(80, "City"),
     classIds: uniquePositiveIntArray("Class ID").optional(),
   })
   .refine(
@@ -110,6 +114,8 @@ export const studentPatchSchema = z
       data.chessComId !== undefined ||
       data.startDate !== undefined ||
       data.birthday !== undefined ||
+      data.grade !== undefined ||
+      data.city !== undefined ||
       data.classIds !== undefined,
     { message: "Provide at least one field to update." }
   );

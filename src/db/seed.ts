@@ -154,6 +154,8 @@ async function main() {
             chessComId: "mayachen_chess",
             startDate: "2024-09-14",
             birthday: "2016-04-22",
+            grade: "4",
+            city: "Cupertino",
           },
           {
             name: "Ethan Patel",
@@ -162,6 +164,8 @@ async function main() {
             chessComId: "ethanpatel2014",
             startDate: "2024-06-08",
             birthday: "2014-11-05",
+            grade: "6",
+            city: "Sunnyvale",
           },
           {
             name: "Sophia Alvarez",
@@ -170,6 +174,8 @@ async function main() {
             chessComId: "sophia_qgd",
             startDate: "2023-10-01",
             birthday: "2012-08-19",
+            grade: "8",
+            city: "San Jose",
           },
           {
             name: "Lucas Kim",
@@ -178,6 +184,8 @@ async function main() {
             chessComId: "lucaskim_tactics",
             startDate: "2025-01-18",
             birthday: "2015-02-27",
+            grade: "5",
+            city: "Palo Alto",
           },
           {
             name: "Chloe Brooks",
@@ -186,6 +194,8 @@ async function main() {
             chessComId: null,
             startDate: "2025-03-08",
             birthday: "2017-07-11",
+            grade: "3",
+            city: "Cupertino",
           },
           {
             name: "Noah Bennett",
@@ -194,6 +204,8 @@ async function main() {
             chessComId: "noahb_online",
             startDate: "2025-05-03",
             birthday: "2013-09-30",
+            grade: "7",
+            city: "Saratoga",
           },
         ])
         .returning({ id: schema.students.id, name: schema.students.name });
