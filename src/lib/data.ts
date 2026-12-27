@@ -6,7 +6,6 @@ import {
   classes,
   classSchedules,
   enrollmentOverrides,
-  incomingPayments,
   payments,
   ratings,
   scheduleOverrides,
@@ -14,7 +13,6 @@ import {
   sessionStudents,
   standings,
   studentClasses,
-  studentPayers,
   students,
   type EnrollmentOverrideRow,
   type RatingRow,
@@ -44,10 +42,6 @@ import {
   isValidIsoDate,
   pacificDateTimeToIso,
 } from "./pacific-time";
-import {
-  findPossibleDuplicatePayment,
-  matchIncomingPaymentToStudents,
-} from "./payment-matcher";
 import type {
   AvailabilityOverrideDto,
   AvailabilityOverrideKind,
@@ -61,10 +55,6 @@ import type {
   EnrollmentOverrideDto,
   EnrollmentOverrideKind,
   HealthPayload,
-  IncomingPaymentDto,
-  IncomingPaymentParseStatus,
-  IncomingPaymentSource,
-  IncomingPaymentStatus,
   PaymentDto,
   PaymentsBookkeepingPayloadDto,
   PaymentSource,
@@ -73,12 +63,10 @@ import type {
   RatingSnapshotDto,
   RatingSource,
   RefItem,
-  ResendConfigStatusDto,
   ScheduleOverrideDto,
   ScheduleOverrideKind,
   SessionDto,
   StandingDto,
-  StudentPayerDto,
   WeekCalendarDto,
   StudentDetailDto,
   StudentGender,
@@ -247,8 +235,6 @@ export async function checkDatabaseHealth(): Promise<HealthPayload> {
       ratings_ready: boolean;
       standings_ready: boolean;
       payments_ready: boolean;
-      incoming_payments_ready: boolean;
-      student_payers_ready: boolean;
       sessions_ready: boolean;
       student_classes_ready: boolean;
       enrollment_overrides_ready: boolean;
@@ -265,8 +251,6 @@ export async function checkDatabaseHealth(): Promise<HealthPayload> {
         to_regclass('public.ratings') IS NOT NULL AS ratings_ready,
         to_regclass('public.standings') IS NOT NULL AS standings_ready,
         to_regclass('public.payments') IS NOT NULL AS payments_ready,
-        to_regclass('public.incoming_payments') IS NOT NULL AS incoming_payments_ready,
-        to_regclass('public.student_payers') IS NOT NULL AS student_payers_ready,
         to_regclass('public.sessions') IS NOT NULL AS sessions_ready,
         to_regclass('public.student_classes') IS NOT NULL AS student_classes_ready,
         to_regclass('public.enrollment_overrides') IS NOT NULL AS enrollment_overrides_ready,
@@ -286,8 +270,6 @@ export async function checkDatabaseHealth(): Promise<HealthPayload> {
         row?.ratings_ready &&
         row?.standings_ready &&
         row?.payments_ready &&
-        row?.incoming_payments_ready &&
-        row?.student_payers_ready &&
         row?.sessions_ready &&
         row?.student_classes_ready &&
         row?.enrollment_overrides_ready &&
@@ -1952,166 +1934,6 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
       classes: [],
       students: [],
       availabilityRules: [],
-    };
-  }
-}
-
-export function getResendConfigStatus(): ResendConfigStatusDto {
-  const configured = Boolean(process.env.RESEND_API_KEY?.trim());
-  const receivingAddress = process.env.RESEND_RECEIVING_ADDRESS?.trim() || null;
-  return { configured, receivingAddress };
-}
-
-export async function getPendingIncomingPaymentsData(): Promise<{
-  pendingIncomingPayments: IncomingPaymentDto[];
-  studentPayers: StudentPayerDto[];
-  resendConfig: ResendConfigStatusDto;
-}> {
-  const resendConfig = getResendConfigStatus();
-  if (!isDatabaseConfigured()) {
-    return {
-      pendingIncomingPayments: [],
-      studentPayers: [],
-      resendConfig,
-    };
-  }
-
-  try {
-    const db = getDb();
-    const [pendingRows, payerRows, studentRows, recentPaymentRows] =
-      await Promise.all([
-        db
-          .select()
-          .from(incomingPayments)
-          .where(eq(incomingPayments.status, "pending"))
-          .orderBy(desc(incomingPayments.paymentDatetime), desc(incomingPayments.id)),
-        db
-          .select()
-          .from(studentPayers)
-          .orderBy(asc(studentPayers.displayLabel), asc(studentPayers.id)),
-        db
-          .select({
-            id: students.id,
-            name: students.name,
-            isActive: students.isActive,
-          })
-          .from(students),
-        db
-          .select()
-          .from(payments)
-          .orderBy(desc(payments.datetime), desc(payments.id))
-          .limit(500),
-      ]);
-
-    const studentNameById = new Map<number, string>();
-    for (const s of studentRows) {
-      studentNameById.set(s.id, s.name);
-    }
-
-    const payerDtos: StudentPayerDto[] = payerRows.map((p) => ({
-      id: p.id,
-      studentId: p.studentId,
-      studentName: studentNameById.get(p.studentId) ?? `Student #${p.studentId}`,
-      source: (p.source as IncomingPaymentSource | null) ?? null,
-      payerNameNormalized: p.payerNameNormalized ?? null,
-      payerEmailNormalized: p.payerEmailNormalized ?? null,
-      displayLabel: p.displayLabel,
-      createdAt: p.createdAt.toISOString(),
-    }));
-
-    const matcherPayers = payerRows.map((p) => ({
-      studentId: p.studentId,
-      source: (p.source as IncomingPaymentSource | null) ?? null,
-      payerNameNormalized: p.payerNameNormalized,
-      payerEmailNormalized: p.payerEmailNormalized,
-    }));
-
-    const duplicateCandidates = recentPaymentRows.map((p) => ({
-      id: p.id,
-      studentId: p.studentId,
-      studentName: studentNameById.get(p.studentId) ?? `Student #${p.studentId}`,
-      amount: Number(p.amount),
-      source: p.source as PaymentSource,
-      datetime: p.datetime,
-    }));
-
-    const pendingIncomingPayments: IncomingPaymentDto[] = pendingRows.map(
-      (row) => {
-        const parsedSource =
-          (row.parsedSource as IncomingPaymentSource | null) ?? null;
-        const amount =
-          row.amount !== null && row.amount !== undefined
-            ? Number(row.amount)
-            : null;
-        const liveMatch = matchIncomingPaymentToStudents(
-          {
-            parsedSource,
-            payerName: row.payerName,
-            payerEmail: row.payerEmail,
-            memo: row.memo,
-          },
-          matcherPayers,
-          studentRows
-        );
-        const suggestedStudentIds =
-          liveMatch.suggestedStudentIds.length > 0
-            ? liveMatch.suggestedStudentIds
-            : row.suggestedStudentId !== null
-              ? [row.suggestedStudentId]
-              : [];
-        const suggestedStudentId =
-          liveMatch.suggestedStudentId ?? row.suggestedStudentId ?? null;
-        const matchReason = liveMatch.matchReason ?? row.matchReason ?? null;
-
-        const possibleDuplicate = findPossibleDuplicatePayment(
-          {
-            amount,
-            parsedSource,
-            paymentDatetime: row.paymentDatetime ?? row.emailReceivedAt,
-            suggestedStudentIds,
-          },
-          duplicateCandidates
-        );
-
-        return {
-          id: row.id,
-          status: row.status as IncomingPaymentStatus,
-          emailMessageId: row.emailMessageId,
-          transactionRef: row.transactionRef ?? null,
-          parsedSource,
-          parseStatus: row.parseStatus as IncomingPaymentParseStatus,
-          amount,
-          paymentDatetime: row.paymentDatetime
-            ? row.paymentDatetime.toISOString()
-            : null,
-          payerName: row.payerName ?? null,
-          payerEmail: row.payerEmail ?? null,
-          memo: row.memo ?? null,
-          suggestedStudentId,
-          suggestedStudentIds,
-          matchReason,
-          rawSubject: row.rawSubject ?? null,
-          rawFrom: row.rawFrom ?? null,
-          rawTo: row.rawTo ?? null,
-          rawText: row.rawText ?? null,
-          emailReceivedAt: row.emailReceivedAt.toISOString(),
-          reviewedAt: row.reviewedAt ? row.reviewedAt.toISOString() : null,
-          createdAt: row.createdAt.toISOString(),
-          possibleDuplicate,
-        };
-      }
-    );
-
-    return {
-      pendingIncomingPayments,
-      studentPayers: payerDtos,
-      resendConfig,
-    };
-  } catch {
-    return {
-      pendingIncomingPayments: [],
-      studentPayers: [],
-      resendConfig,
     };
   }
 }

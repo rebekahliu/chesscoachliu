@@ -3,7 +3,6 @@ import {
   AVAILABILITY_OVERRIDE_KINDS,
   CLASS_LOCATIONS,
   ENROLLMENT_OVERRIDE_KINDS,
-  INCOMING_PAYMENT_SOURCES,
   PAYMENT_SOURCES,
   RATING_SOURCES,
   STUDENT_GENDERS,
@@ -375,46 +374,6 @@ export const paymentPatchSchema = z
     { message: "Provide at least one field to update." }
   );
 
-export const incomingPaymentAllocationSchema = z.object({
-  studentId: z
-    .number({ error: "Student is required." })
-    .int()
-    .positive("Student is required."),
-  amount: z
-    .number({ error: "Amount must be a number." })
-    .finite("Amount must be a valid number.")
-    .positive("Amount must be greater than 0.")
-    .max(1000000, "Amount seems too large.")
-    .transform((n) => Math.round(n * 100) / 100),
-  note: nullableTrimmedString(240, "Note"),
-});
-
-export const approveIncomingPaymentSchema = z.object({
-  source: z.enum(INCOMING_PAYMENT_SOURCES, {
-    error: "Source must be paypal or zelle.",
-  }),
-  datetime: isoDateTimeString("Date and time"),
-  rememberPayer: z.boolean().optional().default(true),
-  allocations: z
-    .array(incomingPaymentAllocationSchema)
-    .min(1, "Select at least one student.")
-    .max(10, "You can split across at most 10 students."),
-});
-
-export const resendWebhookEnvelopeSchema = z.object({
-  type: z.string(),
-  created_at: z.string().optional(),
-  data: z
-    .object({
-      email_id: z.string().min(1),
-      from: z.string().optional(),
-      to: z.array(z.string()).optional(),
-      subject: z.string().optional(),
-      created_at: z.string().optional(),
-    })
-    .passthrough(),
-});
-
 export function parsePositiveIntId(rawId: string): number | null {
   if (!/^\d+$/.test(rawId)) {
     return null;
@@ -552,46 +511,6 @@ export const scheduleOverridePatchSchema = z
       data.note !== undefined,
     { message: "Provide at least one field to update." }
   );
-
-export const incomingPaymentAllocationSchema = z.object({
-  studentId: z
-    .number({ error: "Student is required." })
-    .int()
-    .positive("Student is required."),
-  amount: z
-    .number({ error: "Amount must be a number." })
-    .finite("Amount must be a valid number.")
-    .positive("Amount must be greater than 0.")
-    .max(1000000, "Amount seems too large.")
-    .transform((n) => Math.round(n * 100) / 100),
-  note: nullableTrimmedString(240, "Note"),
-});
-
-export const approveIncomingPaymentSchema = z.object({
-  source: z.enum(INCOMING_PAYMENT_SOURCES, {
-    error: "Source must be paypal or zelle.",
-  }),
-  datetime: isoDateTimeString("Date and time"),
-  rememberPayer: z.boolean().optional().default(true),
-  allocations: z
-    .array(incomingPaymentAllocationSchema)
-    .min(1, "Select at least one student.")
-    .max(10, "You can split across at most 10 students."),
-});
-
-export const resendWebhookEnvelopeSchema = z.object({
-  type: z.string(),
-  created_at: z.string().optional(),
-  data: z
-    .object({
-      email_id: z.string().min(1),
-      from: z.string().optional(),
-      to: z.array(z.string()).optional(),
-      subject: z.string().optional(),
-      created_at: z.string().optional(),
-    })
-    .passthrough(),
-});
 
 export const availabilityRuleInputSchema = z
   .object({
@@ -763,43 +682,3 @@ export const enrollmentOverridePatchSchema = z
       data.note !== undefined,
     { message: "Provide at least one field to update." }
   );
-
-export const incomingPaymentAllocationSchema = z.object({
-  studentId: z
-    .number({ error: "Student is required." })
-    .int()
-    .positive("Student is required."),
-  amount: z
-    .number({ error: "Amount must be a number." })
-    .finite("Amount must be a valid number.")
-    .positive("Amount must be greater than 0.")
-    .max(1000000, "Amount seems too large.")
-    .transform((n) => Math.round(n * 100) / 100),
-  note: nullableTrimmedString(240, "Note"),
-});
-
-export const approveIncomingPaymentSchema = z.object({
-  source: z.enum(INCOMING_PAYMENT_SOURCES, {
-    error: "Source must be paypal or zelle.",
-  }),
-  datetime: isoDateTimeString("Date and time"),
-  rememberPayer: z.boolean().optional().default(true),
-  allocations: z
-    .array(incomingPaymentAllocationSchema)
-    .min(1, "Select at least one student.")
-    .max(10, "You can split across at most 10 students."),
-});
-
-export const resendWebhookEnvelopeSchema = z.object({
-  type: z.string(),
-  created_at: z.string().optional(),
-  data: z
-    .object({
-      email_id: z.string().min(1),
-      from: z.string().optional(),
-      to: z.array(z.string()).optional(),
-      subject: z.string().optional(),
-      created_at: z.string().optional(),
-    })
-    .passthrough(),
-});

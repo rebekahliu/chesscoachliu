@@ -64,83 +64,6 @@ export const STANDING_TYPE_SUGGESTIONS = [
 export const PAYMENT_SOURCES = ["paypal", "zelle", "cash"] as const;
 export type PaymentSource = (typeof PAYMENT_SOURCES)[number];
 
-export const INCOMING_PAYMENT_SOURCES = ["paypal", "zelle"] as const;
-export type IncomingPaymentSource = (typeof INCOMING_PAYMENT_SOURCES)[number];
-
-export const INCOMING_PAYMENT_STATUSES = [
-  "pending",
-  "approved",
-  "ignored",
-] as const;
-export type IncomingPaymentStatus = (typeof INCOMING_PAYMENT_STATUSES)[number];
-
-export const INCOMING_PAYMENT_PARSE_STATUSES = [
-  "parsed",
-  "partial",
-  "outgoing_warning",
-] as const;
-export type IncomingPaymentParseStatus =
-  (typeof INCOMING_PAYMENT_PARSE_STATUSES)[number];
-
-export interface PossibleDuplicatePaymentDto {
-  paymentId: number;
-  studentId: number;
-  studentName: string;
-  amount: number;
-  source: PaymentSource;
-  datetime: string;
-}
-
-export interface IncomingPaymentDto {
-  id: number;
-  status: IncomingPaymentStatus;
-  emailMessageId: string;
-  transactionRef: string | null;
-  parsedSource: IncomingPaymentSource | null;
-  parseStatus: IncomingPaymentParseStatus;
-  amount: number | null;
-  paymentDatetime: string | null;
-  payerName: string | null;
-  payerEmail: string | null;
-  memo: string | null;
-  suggestedStudentId: number | null;
-  suggestedStudentIds: number[];
-  matchReason: string | null;
-  rawSubject: string | null;
-  rawFrom: string | null;
-  rawTo: string | null;
-  rawText: string | null;
-  emailReceivedAt: string;
-  reviewedAt: string | null;
-  createdAt: string;
-  possibleDuplicate: PossibleDuplicatePaymentDto | null;
-}
-
-export interface StudentPayerDto {
-  id: number;
-  studentId: number;
-  studentName: string;
-  source: IncomingPaymentSource | null;
-  payerNameNormalized: string | null;
-  payerEmailNormalized: string | null;
-  displayLabel: string;
-  createdAt: string;
-}
-
-export interface ResendConfigStatusDto {
-  configured: boolean;
-  receivingAddress: string | null;
-}
-
-export interface ResendSyncResultDto {
-  fetched: number;
-  matchedAddress: number;
-  inserted: number;
-  duplicates: number;
-  ignoredAddress: number;
-  errors: number;
-}
-
 export const WEEKDAYS = [
   { value: 0, short: "Sun", label: "Sunday" },
   { value: 1, short: "Mon", label: "Monday" },
@@ -291,9 +214,6 @@ export interface RatingSyncResultDto {
   unchanged: number;
   standingsInserted?: number;
   standingsUpdated?: number;
-  officialSupplementsFetched?: number;
-  standingsFetched?: number;
-  uscfApiCalls?: number;
   results: RatingSyncStudentResult[];
 }
 

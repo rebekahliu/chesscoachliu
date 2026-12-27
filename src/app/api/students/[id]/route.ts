@@ -111,10 +111,6 @@ export async function PATCH(
       if (existing.isActive && !nextIsActive) {
         updateValues.chessComSyncError = null;
       }
-      if (!existing.isActive && nextIsActive) {
-        updateValues.uscfOfficialSyncedCycle = null;
-        updateValues.uscfStandingsSyncedReportDate = null;
-      }
 
       if (
         parsed.data.uscfId !== undefined &&
@@ -122,8 +118,6 @@ export async function PATCH(
       ) {
         updateValues.uscfSyncedAt = null;
         updateValues.uscfSyncError = null;
-        updateValues.uscfOfficialSyncedCycle = null;
-        updateValues.uscfStandingsSyncedReportDate = null;
       }
       if (
         parsed.data.chessComId !== undefined &&
