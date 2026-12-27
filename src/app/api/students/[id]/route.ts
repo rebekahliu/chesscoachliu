@@ -2,13 +2,22 @@ import { metric } from "@vercel/functions";
 import { eq } from "drizzle-orm";
 import { connection, NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { enrollmentOverrides, studentClasses, students } from "@/db/schema";
+import {
+  enrollmentOverrides,
+  households,
+  studentClasses,
+  students,
+} from "@/db/schema";
 import {
   databaseErrorResponse,
   ensureDatabaseConfigured,
   readJsonBody,
 } from "@/lib/api-utils";
-import { getStudentDetail, verifyExistingClassIds } from "@/lib/data";
+import {
+  getStudentDetail,
+  resolveCanonicalCityFromDb,
+  verifyExistingClassIds,
+} from "@/lib/data";
 import { parsePositiveIntId, studentPatchSchema } from "@/lib/validation";
 
 export async function GET(
@@ -79,6 +88,22 @@ export async function PATCH(
       }
     }
 
+    if (
+      parsed.data.householdId !== undefined &&
+      parsed.data.householdId !== null
+    ) {
+      const [hh] = await db
+        .select({ id: households.id })
+        .from(households)
+        .where(eq(households.id, parsed.data.householdId));
+      if (!hh) {
+        return NextResponse.json(
+          { error: "Selected household does not exist." },
+          { status: 400 }
+        );
+      }
+    }
+
     const updated = await db.transaction(async (tx) => {
       const [existing] = await tx
         .select({
@@ -105,7 +130,15 @@ export async function PATCH(
       if (parsed.data.birthday !== undefined)
         updateValues.birthday = parsed.data.birthday;
       if (parsed.data.grade !== undefined) updateValues.grade = parsed.data.grade;
-      if (parsed.data.city !== undefined) updateValues.city = parsed.data.city;
+      if (parsed.data.householdId !== undefined) {
+        updateValues.householdId = parsed.data.householdId;
+      }
+      if (parsed.data.city !== undefined) {
+        updateValues.city = await resolveCanonicalCityFromDb(
+          parsed.data.city,
+          id
+        );
+      }
 
       const nextIsActive = parsed.data.isActive ?? existing.isActive;
       if (existing.isActive && !nextIsActive) {

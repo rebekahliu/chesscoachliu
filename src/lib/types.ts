@@ -64,6 +64,91 @@ export const STANDING_TYPE_SUGGESTIONS = [
 export const PAYMENT_SOURCES = ["paypal", "zelle", "cash"] as const;
 export type PaymentSource = (typeof PAYMENT_SOURCES)[number];
 
+export const INCOMING_PAYMENT_SOURCES = ["paypal", "zelle"] as const;
+export type IncomingPaymentSource = (typeof INCOMING_PAYMENT_SOURCES)[number];
+
+export const INCOMING_PAYMENT_STATUSES = [
+  "pending",
+  "approved",
+  "ignored",
+] as const;
+export type IncomingPaymentStatus = (typeof INCOMING_PAYMENT_STATUSES)[number];
+
+export const INCOMING_PAYMENT_PARSE_STATUSES = [
+  "parsed",
+  "partial",
+  "outgoing_warning",
+] as const;
+export type IncomingPaymentParseStatus =
+  (typeof INCOMING_PAYMENT_PARSE_STATUSES)[number];
+
+export interface HouseholdOptionDto {
+  id: number;
+  parentNames: string[];
+  label: string;
+  students: StudentOptionItem[];
+}
+
+export interface PossibleDuplicatePaymentDto {
+  paymentId: number;
+  householdId: number;
+  householdLabel: string;
+  payerName: string | null;
+  amount: number;
+  source: PaymentSource;
+  datetime: string;
+}
+
+export interface IncomingPaymentDto {
+  id: number;
+  status: IncomingPaymentStatus;
+  emailMessageId: string;
+  transactionRef: string | null;
+  parsedSource: IncomingPaymentSource | null;
+  parseStatus: IncomingPaymentParseStatus;
+  amount: number | null;
+  paymentDatetime: string | null;
+  payerName: string | null;
+  payerEmail: string | null;
+  memo: string | null;
+  suggestedHouseholdId: number | null;
+  matchedStudentIds: number[];
+  matchReason: string | null;
+  rawSubject: string | null;
+  rawFrom: string | null;
+  rawTo: string | null;
+  rawText: string | null;
+  emailReceivedAt: string;
+  reviewedAt: string | null;
+  createdAt: string;
+  possibleDuplicate: PossibleDuplicatePaymentDto | null;
+}
+
+export interface HouseholdPayerDto {
+  id: number;
+  householdId: number;
+  householdLabel: string;
+  source: IncomingPaymentSource | null;
+  payerNameNormalized: string | null;
+  payerEmailNormalized: string | null;
+  displayLabel: string;
+  createdAt: string;
+}
+
+export interface ResendConfigStatusDto {
+  configured: boolean;
+  receivingAddress: string | null;
+}
+
+export interface ResendSyncResultDto {
+  fetched: number;
+  matchedAddress: number;
+  inserted: number;
+  duplicates: number;
+  ignoredAddress: number;
+  errors: number;
+}
+
 export const WEEKDAYS = [
   { value: 0, short: "Sun", label: "Sunday" },
   { value: 1, short: "Mon", label: "Monday" },
@@ -265,8 +350,9 @@ export interface SessionDto {
 
 export interface PaymentDto {
   id: number;
-  studentId: number;
-  studentName: string;
+  householdId: number;
+  householdLabel: string;
+  payerName: string | null;
   datetime: string;
   amount: number;
   source: PaymentSource;
@@ -275,8 +361,10 @@ export interface PaymentDto {
 
 export type BalanceStatus = "owes" | "overpaid" | "settled";
 
-export interface StudentMonthSessionDto {
+export interface HouseholdMonthSessionDto {
   sessionId: number;
+  studentId: number;
+  studentName: string;
   datetime: string;
   classId: number | null;
   className: string | null;
@@ -289,10 +377,12 @@ export interface StudentMonthSessionDto {
   isCustomRate: boolean;
 }
 
-export interface StudentMonthlyBalanceDto {
-  studentId: number;
-  studentName: string;
-  isActive: boolean;
+export interface HouseholdMonthlyBalanceDto {
+  householdId: number;
+  householdLabel: string;
+  parentNames: string[];
+  students: StudentOptionItem[];
+  hasActiveStudent: boolean;
   priorBalance: number;
   monthSessionCount: number;
   monthCharged: number;
@@ -300,8 +390,18 @@ export interface StudentMonthlyBalanceDto {
   endingBalance: number;
   status: BalanceStatus;
   hasActivityOrBalance: boolean;
-  sessions: StudentMonthSessionDto[];
+  sessions: HouseholdMonthSessionDto[];
   payments: PaymentDto[];
+}
+
+export interface UnassignedStudentBalanceDto {
+  studentId: number;
+  studentName: string;
+  isActive: boolean;
+  priorCharged: number;
+  monthSessionCount: number;
+  monthCharged: number;
+  totalUnpaid: number;
 }
 
 export interface MonthlyBookkeepingKpisDto {
@@ -312,7 +412,9 @@ export interface MonthlyBookkeepingKpisDto {
   owesCount: number;
   overpaidCount: number;
   settledActiveCount: number;
-  activeStudentCount: number;
+  activeHouseholdCount: number;
+  unassignedOwedCount: number;
+  unassignedOwedTotal: number;
   sessionCount: number;
   attendanceCount: number;
   bySource: Record<PaymentSource, number>;
@@ -339,7 +441,8 @@ export interface YearlyEarningsDto {
 export interface PaymentsBookkeepingPayloadDto {
   selectedMonth: string;
   currentMonth: string;
-  studentRows: StudentMonthlyBalanceDto[];
+  householdRows: HouseholdMonthlyBalanceDto[];
+  unassignedStudentRows: UnassignedStudentBalanceDto[];
   kpis: MonthlyBookkeepingKpisDto;
   monthPayments: PaymentDto[];
   monthlyEarnings: MonthlyEarningsDto[];
@@ -396,6 +499,7 @@ export interface StudentDetailDto {
   birthday: string | null;
   grade: string | null;
   city: string | null;
+  existingCities: string[];
   classIds: number[];
   classes: ClassDto[];
   baseClassIds: number[];
@@ -406,7 +510,11 @@ export interface StudentDetailDto {
   ratings: RatingDto[];
   standings: StandingDto[];
   sessions: SessionDto[];
+  householdId: number | null;
+  household: HouseholdOptionDto | null;
+  allHouseholds: HouseholdOptionDto[];
   payments: PaymentDto[];
+  studentTotalCharged: number;
   totalPaid: number;
   totalCharged: number;
   currentBalance: number;

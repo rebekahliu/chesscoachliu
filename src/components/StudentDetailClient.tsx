@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
+import CityField, { resolveCanonicalCity } from "@/components/CityField";
 import {
   formatShortYearMonthLabel,
   formatYearMonthLabel,
@@ -50,6 +51,14 @@ import {
   type StudentDetailDto,
   type StudentGender,
 } from "@/lib/types";
+
+type RatingFilter = "all" | RatingSource;
+
+function formatRatingSourceOptionLabel(source: RatingSource): string {
+  if (source === "USCF") return "USCF Live";
+  if (source === "chess.com") return "chess.com Rapid";
+  return source;
+}
 
 function computeRatingDeltas(ratings: RatingDto[]): Map<number, number | null> {
   const deltas = new Map<number, number | null>();
@@ -142,6 +151,7 @@ export default function StudentDetailClient({
   );
 
   // Rating form state
+  const [ratingFilter, setRatingFilter] = useState<RatingFilter>("all");
   const [ratingSource, setRatingSource] = useState<RatingSource>("USCF");
   const [ratingValue, setRatingValue] = useState("");
   const [ratingSupplementDate, setRatingSupplementDate] = useState("");
@@ -164,11 +174,25 @@ export default function StudentDetailClient({
 
   // Quick payment form state
   const [paymentAmount, setPaymentAmount] = useState("");
+  const [paymentPayerName, setPaymentPayerName] = useState(() =>
+    student.household && student.household.parentNames.length === 1
+      ? student.household.parentNames[0]
+      : ""
+  );
   const [paymentSource, setPaymentSource] = useState<PaymentSource>("zelle");
   const [paymentDateTime, setPaymentDateTime] = useState(() =>
     toLocalDateTimeInputValue()
   );
   const [paymentNote, setPaymentNote] = useState("");
+
+  // Household management state
+  const [householdMode, setHouseholdMode] = useState<
+    "view" | "create" | "link" | "edit_parents"
+  >("view");
+  const [parentNameInputs, setParentNameInputs] = useState<string[]>([""]);
+  const [linkHouseholdId, setLinkHouseholdId] = useState<string>("");
+  const [householdBusy, setHouseholdBusy] = useState(false);
+  const [householdError, setHouseholdError] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -587,7 +611,7 @@ export default function StudentDetailClient({
       startDate: profileForm.startDate || null,
       birthday: profileForm.birthday || null,
       grade: profileForm.grade.trim() || null,
-      city: profileForm.city.trim() || null,
+      city: resolveCanonicalCity(profileForm.city, student.existingCities),
       classIds: profileForm.isActive ? profileForm.classIds : [],
     };
     if (profileForm.isActive) {
@@ -792,27 +816,16 @@ export default function StudentDetailClient({
       setRatingSupplementDate("");
       setRatingIsProvisional(false);
       setRatingProvisionalGames("");
-      router.refresh();
-    } catch {
-      setError("Network error while adding rating.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function deleteRating(id: number) {
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/ratings/${id}`, { method: "DELETE" });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setError(data.error ?? "Failed to delete rating.");
-        return;
+      if (
+        student.isActive &&
+        ratingFilter !== "all" &&
+        ratingFilter !== effectiveSource
+      ) {
+        setRatingFilter(effectiveSource);
       }
       router.refresh();
     } catch {
-      setError("Network error while deleting rating.");
+      setError("Network error while adding rating.");
     } finally {
       setBusy(false);
     }
@@ -847,26 +860,163 @@ export default function StudentDetailClient({
     }
   }
 
-  async function deleteStanding(id: number) {
-    setBusy(true);
-    setError(null);
+  function openCreateHouseholdMode() {
+    setHouseholdError(null);
+    setParentNameInputs([""]);
+    setHouseholdMode("create");
+  }
+
+  function openLinkHouseholdMode() {
+    setHouseholdError(null);
+    const firstOption = student.allHouseholds.find(
+      (h) => h.id !== student.householdId
+    );
+    setLinkHouseholdId(firstOption ? String(firstOption.id) : "");
+    setHouseholdMode("link");
+  }
+
+  function openEditHouseholdParentsMode() {
+    setHouseholdError(null);
+    setParentNameInputs(
+      student.household && student.household.parentNames.length > 0
+        ? [...student.household.parentNames]
+        : [""]
+    );
+    setHouseholdMode("edit_parents");
+  }
+
+  async function handleCreateHousehold(e: React.FormEvent) {
+    e.preventDefault();
+    setHouseholdError(null);
+    const cleaned = parentNameInputs.map((n) => n.trim()).filter(Boolean);
+    if (cleaned.length === 0) {
+      setHouseholdError("Enter at least one parent name.");
+      return;
+    }
+    setHouseholdBusy(true);
     try {
-      const res = await fetch(`/api/standings/${id}`, { method: "DELETE" });
+      const res = await fetch("/api/households", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          parentNames: cleaned,
+          studentId: student.id,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setError(data.error ?? "Failed to delete standing.");
+        setHouseholdError(data.error ?? "Failed to create household.");
         return;
       }
+      setHouseholdMode("view");
+      setPaymentPayerName(cleaned.length === 1 ? cleaned[0] : "");
       router.refresh();
     } catch {
-      setError("Network error while deleting standing.");
+      setHouseholdError("Network error while creating household.");
     } finally {
-      setBusy(false);
+      setHouseholdBusy(false);
+    }
+  }
+
+  async function handleSaveHouseholdParents(e: React.FormEvent) {
+    e.preventDefault();
+    if (!student.household) return;
+    setHouseholdError(null);
+    const cleaned = parentNameInputs.map((n) => n.trim()).filter(Boolean);
+    if (cleaned.length === 0) {
+      setHouseholdError("Enter at least one parent name.");
+      return;
+    }
+    setHouseholdBusy(true);
+    try {
+      const res = await fetch(`/api/households/${student.household.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ parentNames: cleaned }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setHouseholdError(data.error ?? "Failed to update parent names.");
+        return;
+      }
+      setHouseholdMode("view");
+      if (cleaned.length === 1) setPaymentPayerName(cleaned[0]);
+      router.refresh();
+    } catch {
+      setHouseholdError("Network error while updating parent names.");
+    } finally {
+      setHouseholdBusy(false);
+    }
+  }
+
+  async function handleLinkHousehold(e: React.FormEvent) {
+    e.preventDefault();
+    setHouseholdError(null);
+    const hhId = Number(linkHouseholdId);
+    if (!Number.isInteger(hhId) || hhId <= 0) {
+      setHouseholdError("Select a household to link.");
+      return;
+    }
+    setHouseholdBusy(true);
+    try {
+      const res = await fetch(`/api/students/${student.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ householdId: hhId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setHouseholdError(data.error ?? "Failed to link household.");
+        return;
+      }
+      const linked = student.allHouseholds.find((h) => h.id === hhId);
+      setPaymentPayerName(
+        linked && linked.parentNames.length === 1 ? linked.parentNames[0] : ""
+      );
+      setHouseholdMode("view");
+      router.refresh();
+    } catch {
+      setHouseholdError("Network error while linking household.");
+    } finally {
+      setHouseholdBusy(false);
+    }
+  }
+
+  async function handleUnlinkHousehold() {
+    if (!student.household) return;
+    const confirmed = window.confirm(
+      `Unlink ${student.name} from household "${student.household.label}"? Existing household payments will remain on that household.`
+    );
+    if (!confirmed) return;
+    setHouseholdBusy(true);
+    setHouseholdError(null);
+    try {
+      const res = await fetch(`/api/students/${student.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ householdId: null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setHouseholdError(data.error ?? "Failed to unlink household.");
+        return;
+      }
+      setHouseholdMode("view");
+      setPaymentPayerName("");
+      router.refresh();
+    } catch {
+      setHouseholdError("Network error while unlinking household.");
+    } finally {
+      setHouseholdBusy(false);
     }
   }
 
   async function addPayment(e: React.FormEvent) {
     e.preventDefault();
+    if (!student.household) {
+      setError("Assign a household before recording payments.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -874,7 +1024,8 @@ export default function StudentDetailClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          studentId: student.id,
+          householdId: student.household.id,
+          payerName: paymentPayerName.trim() || null,
           amount: Number(paymentAmount),
           source: paymentSource,
           datetime: localDateTimeInputToIso(paymentDateTime),
@@ -914,13 +1065,47 @@ export default function StudentDetailClient({
     }
   }
 
-  const visibleRatings = useMemo(
+  const baseVisibleRatings = useMemo(
     () =>
       student.isActive
         ? student.ratings
         : student.ratings.filter((r) => r.source === "USCF"),
     [student.isActive, student.ratings]
   );
+  const canFilterRatings = student.isActive && baseVisibleRatings.length > 0;
+  const effectiveRatingFilter: RatingFilter = student.isActive
+    ? ratingFilter
+    : "all";
+  const filteredRatings = useMemo(() => {
+    if (effectiveRatingFilter === "all") return baseVisibleRatings;
+    const filtered = baseVisibleRatings.filter(
+      (r) => r.source === effectiveRatingFilter
+    );
+    if (effectiveRatingFilter === "USCF Official") {
+      return [...filtered].sort((a, b) => {
+        const suppCmp = (b.supplementDate ?? "").localeCompare(
+          a.supplementDate ?? ""
+        );
+        if (suppCmp !== 0) return suppCmp;
+        const timeCmp = Date.parse(b.recordedAt) - Date.parse(a.recordedAt);
+        if (timeCmp !== 0) return timeCmp;
+        return b.id - a.id;
+      });
+    }
+    return filtered;
+  }, [baseVisibleRatings, effectiveRatingFilter]);
+  const selectedRatingFilterLabel =
+    effectiveRatingFilter === "all"
+      ? "All"
+      : formatRatingSourceOptionLabel(effectiveRatingFilter);
+
+  function toggleRatingFilter(source: RatingSource) {
+    const next: RatingFilter = ratingFilter === source ? "all" : source;
+    setRatingFilter(next);
+    if (next !== "all" && ratingValue === "") {
+      setRatingSource(next);
+    }
+  }
   const effectiveRatingSource: RatingSource = student.isActive
     ? ratingSource
     : "USCF";
@@ -1098,14 +1283,13 @@ export default function StudentDetailClient({
                 <label htmlFor="p-city" className="form-label">
                   City
                 </label>
-                <input
+                <CityField
                   id="p-city"
-                  type="text"
-                  className="input"
                   value={profileForm.city}
-                  onChange={(e) =>
-                    setProfileForm((p) => ({ ...p, city: e.target.value }))
+                  onChange={(city) =>
+                    setProfileForm((p) => ({ ...p, city }))
                   }
+                  existingCities={student.existingCities}
                   placeholder="e.g. Cupertino"
                 />
               </div>
@@ -1160,26 +1344,52 @@ export default function StudentDetailClient({
               style={{
                 display: "flex",
                 justifyContent: "space-between",
-                alignItems: "flex-start",
+                alignItems: "center",
                 gap: 12,
                 flexWrap: "wrap",
               }}
             >
-              <div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    flexWrap: "wrap",
-                  }}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  flexWrap: "wrap",
+                }}
+              >
+                <h1 className="page-title">{student.name}</h1>
+                {!student.isActive && (
+                  <span className="badge badge-neutral">Inactive</span>
+                )}
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  flexShrink: 0,
+                }}
+              >
+                <button
+                  type="button"
+                  className={
+                    student.isActive ? "btn btn-secondary" : "btn btn-primary"
+                  }
+                  disabled={busy}
+                  onClick={handleToggleActive}
                 >
-                  <h1 className="page-title">{student.name}</h1>
-                  {!student.isActive && (
-                    <span className="badge badge-neutral">Inactive</span>
-                  )}
-                </div>
-                <div className="profile-meta tabular">
+                  {student.isActive ? "Mark Inactive" : "Mark Active"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={openEditProfile}
+                >
+                  Edit Profile
+                </button>
+              </div>
+            </div>
+            <div className="profile-meta tabular">
                   <span>
                     Gender:{" "}
                     {student.gender ? (
@@ -1337,28 +1547,296 @@ export default function StudentDetailClient({
                     standings only.
                   </p>
                 )}
-              </div>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className={
-                    student.isActive ? "btn btn-secondary" : "btn btn-primary"
-                  }
-                  disabled={busy}
-                  onClick={handleToggleActive}
-                >
-                  {student.isActive ? "Mark Inactive" : "Mark Active"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={openEditProfile}
-                >
-                  Edit Profile
-                </button>
-              </div>
-            </div>
           </div>
+        )}
+      </section>
+
+      {/* Household & Parents Card */}
+      <section className="card card-padded" style={{ marginTop: 16 }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "flex-start",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <div>
+            <h2 className="card-title" style={{ marginBottom: 4 }}>
+              Household &amp; Parents
+            </h2>
+            {student.household ? (
+              <div>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    flexWrap: "wrap",
+                    marginBottom: 6,
+                  }}
+                >
+                  <strong style={{ fontSize: "0.98rem" }}>
+                    {student.household.label}
+                  </strong>
+                  <span className="badge badge-neutral badge-compact">
+                    {student.household.parentNames.length} parent
+                    {student.household.parentNames.length === 1 ? "" : "s"}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    flexWrap: "wrap",
+                    fontSize: "0.84rem",
+                    color: "var(--ink-secondary)",
+                  }}
+                >
+                  <span>Students:</span>
+                  {student.household.students.map((st) =>
+                    st.id === student.id ? (
+                      <span
+                        key={st.id}
+                        className="badge badge-green badge-compact"
+                      >
+                        {st.name} (this student)
+                      </span>
+                    ) : (
+                      <Link
+                        key={st.id}
+                        href={`/students/${st.id}`}
+                        className={`badge badge-compact ${
+                          st.isActive ? "badge-info" : "badge-neutral"
+                        }`}
+                        style={{ textDecoration: "none" }}
+                      >
+                        {st.name}
+                      </Link>
+                    )
+                  )}
+                </div>
+              </div>
+            ) : (
+              <p className="card-subtitle" style={{ margin: 0 }}>
+                No household assigned yet. Add parent name(s) or link to an
+                existing household so payments can be tracked.
+              </p>
+            )}
+          </div>
+
+          {householdMode === "view" && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {student.household ? (
+                <>
+                  <Link
+                    href={`/payments?household=${student.household.id}`}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    Payments →
+                  </Link>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={householdBusy}
+                    onClick={openEditHouseholdParentsMode}
+                  >
+                    Edit Parents
+                  </button>
+                  {student.allHouseholds.length > 1 && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={householdBusy}
+                      onClick={openLinkHouseholdMode}
+                    >
+                      Switch
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={householdBusy}
+                    onClick={handleUnlinkHousehold}
+                  >
+                    Unlink
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={householdBusy}
+                    onClick={openCreateHouseholdMode}
+                  >
+                    + Create Household
+                  </button>
+                  {student.allHouseholds.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={householdBusy}
+                      onClick={openLinkHouseholdMode}
+                    >
+                      Link Existing
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {householdError && (
+          <div
+            className="banner banner-err"
+            role="alert"
+            style={{ marginTop: 12, marginBottom: 0 }}
+          >
+            <span>{householdError}</span>
+          </div>
+        )}
+
+        {(householdMode === "create" || householdMode === "edit_parents") && (
+          <form
+            onSubmit={
+              householdMode === "create"
+                ? handleCreateHousehold
+                : handleSaveHouseholdParents
+            }
+            style={{ marginTop: 14 }}
+          >
+            <div style={{ display: "grid", gap: 8, maxWidth: 480 }}>
+              {parentNameInputs.map((val, idx) => (
+                <div
+                  key={idx}
+                  style={{ display: "flex", gap: 8, alignItems: "center" }}
+                >
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder={`Parent ${idx + 1} full name (e.g. Chiao Sun)`}
+                    aria-label={`Parent ${idx + 1} name`}
+                    maxLength={120}
+                    required={idx === 0}
+                    value={val}
+                    onChange={(e) =>
+                      setParentNameInputs((prev) =>
+                        prev.map((v, i) => (i === idx ? e.target.value : v))
+                      )
+                    }
+                  />
+                  {parentNameInputs.length > 1 && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      aria-label={`Remove parent ${idx + 1}`}
+                      onClick={() =>
+                        setParentNameInputs((prev) =>
+                          prev.filter((_, i) => i !== idx)
+                        )
+                      }
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div
+              style={{
+                display: "flex",
+                gap: 8,
+                alignItems: "center",
+                marginTop: 12,
+                flexWrap: "wrap",
+              }}
+            >
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={parentNameInputs.length >= 10}
+                onClick={() => setParentNameInputs((prev) => [...prev, ""])}
+              >
+                + Add another parent
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary btn-sm"
+                disabled={householdBusy}
+              >
+                {householdBusy
+                  ? "Saving…"
+                  : householdMode === "create"
+                    ? "Save Household"
+                    : "Save Parents"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setHouseholdError(null);
+                  setHouseholdMode("view");
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
+        {householdMode === "link" && (
+          <form
+            onSubmit={handleLinkHousehold}
+            style={{
+              display: "flex",
+              gap: 8,
+              alignItems: "center",
+              marginTop: 14,
+              flexWrap: "wrap",
+            }}
+          >
+            <select
+              aria-label="Select existing household"
+              className="select"
+              style={{ minWidth: 260, maxWidth: 480 }}
+              required
+              value={linkHouseholdId}
+              onChange={(e) => setLinkHouseholdId(e.target.value)}
+            >
+              <option value="">Select household…</option>
+              {student.allHouseholds
+                .filter((h) => h.id !== student.householdId)
+                .map((h) => (
+                  <option key={h.id} value={String(h.id)}>
+                    {h.label}
+                    {h.students.length > 0
+                      ? ` (${h.students.map((s) => s.name).join(", ")})`
+                      : ""}
+                  </option>
+                ))}
+            </select>
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              disabled={householdBusy || !linkHouseholdId}
+            >
+              {householdBusy ? "Linking…" : "Link Household"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setHouseholdError(null);
+                setHouseholdMode("view");
+              }}
+            >
+              Cancel
+            </button>
+          </form>
         )}
       </section>
 
@@ -1720,46 +2198,86 @@ export default function StudentDetailClient({
                 flexWrap: "wrap",
               }}
             >
-              <div className="chips tabular">
-                <span
-                  className="badge badge-green"
-                  title={
-                    [
-                      latestUscfCurrent
-                        ? `Last changed: ${formatPacificDateTime(latestUscfCurrent.recordedAt)}`
-                        : null,
-                      student.uscfId
-                        ? student.uscfSyncedAt
-                          ? `Last synced: ${formatPacificDateTime(student.uscfSyncedAt)}`
-                          : "Not synced yet"
-                        : null,
-                      student.uscfSyncError
-                        ? `Sync error: ${student.uscfSyncError}`
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ") || undefined
-                  }
-                >
-                  {student.isActive ? "USCF Live:" : "USCF Current:"}{" "}
-                  {latestUscfCurrent
-                    ? `${latestUscfCurrent.rating}${
-                        formatProvisionalTag(
-                          latestUscfCurrent.isProvisional,
-                          latestUscfCurrent.provisionalGames
-                        )
-                          ? ` ${formatProvisionalTag(
+              <div
+                className="chips tabular"
+                role={canFilterRatings ? "group" : undefined}
+                aria-label={
+                  canFilterRatings ? "Filter ratings by type" : undefined
+                }
+              >
+                {(() => {
+                  const isActive = effectiveRatingFilter === "USCF";
+                  const isDimmed = effectiveRatingFilter !== "all" && !isActive;
+                  const baseTitle = [
+                    latestUscfCurrent
+                      ? `Last changed: ${formatPacificDateTime(latestUscfCurrent.recordedAt)}`
+                      : null,
+                    student.uscfId
+                      ? student.uscfSyncedAt
+                        ? `Last synced: ${formatPacificDateTime(student.uscfSyncedAt)}`
+                        : "Not synced yet"
+                      : null,
+                    student.uscfSyncError
+                      ? `Sync error: ${student.uscfSyncError}`
+                      : null,
+                  ].filter(Boolean);
+                  const content = (
+                    <>
+                      {student.isActive ? "USCF Live:" : "USCF Current:"}{" "}
+                      {latestUscfCurrent
+                        ? `${latestUscfCurrent.rating}${
+                            formatProvisionalTag(
                               latestUscfCurrent.isProvisional,
                               latestUscfCurrent.provisionalGames
-                            )}`
-                          : ""
-                      }`
-                    : "—"}
-                </span>
-                {student.isActive && latestUscfOfficial && (
-                  <span
-                    className="badge badge-brass"
-                    title={[
+                            )
+                              ? ` ${formatProvisionalTag(
+                                  latestUscfCurrent.isProvisional,
+                                  latestUscfCurrent.provisionalGames
+                                )}`
+                              : ""
+                          }`
+                        : "—"}
+                      {canFilterRatings && isActive && (
+                        <span className="rating-chip-clear" aria-hidden="true">
+                          ×
+                        </span>
+                      )}
+                    </>
+                  );
+                  if (!canFilterRatings) {
+                    return (
+                      <span
+                        className="badge badge-green"
+                        title={baseTitle.join(" · ") || undefined}
+                      >
+                        {content}
+                      </span>
+                    );
+                  }
+                  const hint = isActive
+                    ? "Showing USCF Live only · Click to show all"
+                    : "Click to filter by USCF Live";
+                  return (
+                    <button
+                      type="button"
+                      className={`badge badge-green rating-chip-btn${
+                        isActive ? " rating-chip-btn-active" : ""
+                      }${isDimmed ? " rating-chip-btn-dimmed" : ""}`}
+                      aria-pressed={isActive}
+                      title={[...baseTitle, hint].join(" · ")}
+                      onClick={() => toggleRatingFilter("USCF")}
+                    >
+                      {content}
+                    </button>
+                  );
+                })()}
+                {student.isActive &&
+                  latestUscfOfficial &&
+                  (() => {
+                    const isActive = effectiveRatingFilter === "USCF Official";
+                    const isDimmed =
+                      effectiveRatingFilter !== "all" && !isActive;
+                    const baseTitle = [
                       `Last changed: ${formatPacificDateTime(latestUscfOfficial.recordedAt)}`,
                       student.uscfId
                         ? student.uscfSyncedAt
@@ -1769,22 +2287,59 @@ export default function StudentDetailClient({
                       student.uscfSyncError
                         ? `Sync error: ${student.uscfSyncError}`
                         : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  >
-                    Official: {latestUscfOfficial.rating}
-                    {formatSupplementMonth(latestUscfOfficial.supplementDate)
-                      ? ` · ${formatSupplementMonth(
-                          latestUscfOfficial.supplementDate
-                        )}`
-                      : ""}
-                  </span>
-                )}
-                {student.isActive && upcomingUscfOfficial && (
-                  <span
-                    className="badge badge-neutral"
-                    title={[
+                    ].filter(Boolean);
+                    const content = (
+                      <>
+                        Official: {latestUscfOfficial.rating}
+                        {formatSupplementMonth(latestUscfOfficial.supplementDate)
+                          ? ` · ${formatSupplementMonth(
+                              latestUscfOfficial.supplementDate
+                            )}`
+                          : ""}
+                        {canFilterRatings && isActive && (
+                          <span
+                            className="rating-chip-clear"
+                            aria-hidden="true"
+                          >
+                            ×
+                          </span>
+                        )}
+                      </>
+                    );
+                    if (!canFilterRatings) {
+                      return (
+                        <span
+                          className="badge badge-brass"
+                          title={baseTitle.join(" · ")}
+                        >
+                          {content}
+                        </span>
+                      );
+                    }
+                    const hint = isActive
+                      ? "Showing USCF Official only · Click to show all"
+                      : "Click to filter by USCF Official";
+                    return (
+                      <button
+                        type="button"
+                        className={`badge badge-brass rating-chip-btn${
+                          isActive ? " rating-chip-btn-active" : ""
+                        }${isDimmed ? " rating-chip-btn-dimmed" : ""}`}
+                        aria-pressed={isActive}
+                        title={[...baseTitle, hint].join(" · ")}
+                        onClick={() => toggleRatingFilter("USCF Official")}
+                      >
+                        {content}
+                      </button>
+                    );
+                  })()}
+                {student.isActive &&
+                  upcomingUscfOfficial &&
+                  (() => {
+                    const isActive = effectiveRatingFilter === "USCF Official";
+                    const isDimmed =
+                      effectiveRatingFilter !== "all" && !isActive;
+                    const baseTitle = [
                       `Last changed: ${formatPacificDateTime(upcomingUscfOfficial.recordedAt)}`,
                       student.uscfId
                         ? student.uscfSyncedAt
@@ -1794,42 +2349,114 @@ export default function StudentDetailClient({
                       student.uscfSyncError
                         ? `Sync error: ${student.uscfSyncError}`
                         : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  >
-                    Upcoming: {upcomingUscfOfficial.rating}
-                    {formatSupplementMonth(upcomingUscfOfficial.supplementDate)
-                      ? ` · ${formatSupplementMonth(
+                    ].filter(Boolean);
+                    const content = (
+                      <>
+                        Upcoming: {upcomingUscfOfficial.rating}
+                        {formatSupplementMonth(
                           upcomingUscfOfficial.supplementDate
-                        )}`
-                      : ""}
-                  </span>
-                )}
-                {student.isActive && (
-                  <span
-                    className="badge badge-info"
-                    title={
-                      [
-                        latestChessComSnapshot
-                          ? `Last changed: ${formatPacificDateTime(latestChessComSnapshot.recordedAt)}`
-                          : null,
-                        student.chessComId
-                          ? student.chessComSyncedAt
-                            ? `Last synced: ${formatPacificDateTime(student.chessComSyncedAt)}`
-                            : "Not synced yet"
-                          : null,
-                        student.chessComSyncError
-                          ? `Sync error: ${student.chessComSyncError}`
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ") || undefined
+                        )
+                          ? ` · ${formatSupplementMonth(
+                              upcomingUscfOfficial.supplementDate
+                            )}`
+                          : ""}
+                        {canFilterRatings &&
+                          isActive &&
+                          !latestUscfOfficial && (
+                            <span
+                              className="rating-chip-clear"
+                              aria-hidden="true"
+                            >
+                              ×
+                            </span>
+                          )}
+                      </>
+                    );
+                    if (!canFilterRatings) {
+                      return (
+                        <span
+                          className="badge badge-neutral"
+                          title={baseTitle.join(" · ")}
+                        >
+                          {content}
+                        </span>
+                      );
                     }
-                  >
-                    chess.com Rapid: {latestChessCom ?? "—"}
-                  </span>
-                )}
+                    const hint = isActive
+                      ? "Showing USCF Official only · Click to show all"
+                      : "Click to filter by USCF Official";
+                    return (
+                      <button
+                        type="button"
+                        className={`badge badge-neutral rating-chip-btn${
+                          isActive ? " rating-chip-btn-active" : ""
+                        }${isDimmed ? " rating-chip-btn-dimmed" : ""}`}
+                        aria-pressed={isActive}
+                        title={[...baseTitle, hint].join(" · ")}
+                        onClick={() => toggleRatingFilter("USCF Official")}
+                      >
+                        {content}
+                      </button>
+                    );
+                  })()}
+                {student.isActive &&
+                  (() => {
+                    const isActive = effectiveRatingFilter === "chess.com";
+                    const isDimmed =
+                      effectiveRatingFilter !== "all" && !isActive;
+                    const baseTitle = [
+                      latestChessComSnapshot
+                        ? `Last changed: ${formatPacificDateTime(latestChessComSnapshot.recordedAt)}`
+                        : null,
+                      student.chessComId
+                        ? student.chessComSyncedAt
+                          ? `Last synced: ${formatPacificDateTime(student.chessComSyncedAt)}`
+                          : "Not synced yet"
+                        : null,
+                      student.chessComSyncError
+                        ? `Sync error: ${student.chessComSyncError}`
+                        : null,
+                    ].filter(Boolean);
+                    const content = (
+                      <>
+                        chess.com Rapid: {latestChessCom ?? "—"}
+                        {canFilterRatings && isActive && (
+                          <span
+                            className="rating-chip-clear"
+                            aria-hidden="true"
+                          >
+                            ×
+                          </span>
+                        )}
+                      </>
+                    );
+                    if (!canFilterRatings) {
+                      return (
+                        <span
+                          className="badge badge-info"
+                          title={baseTitle.join(" · ") || undefined}
+                        >
+                          {content}
+                        </span>
+                      );
+                    }
+                    const hint = isActive
+                      ? "Showing chess.com Rapid only · Click to show all"
+                      : "Click to filter by chess.com Rapid";
+                    return (
+                      <button
+                        type="button"
+                        className={`badge badge-info rating-chip-btn${
+                          isActive ? " rating-chip-btn-active" : ""
+                        }${isDimmed ? " rating-chip-btn-dimmed" : ""}`}
+                        aria-pressed={isActive}
+                        title={[...baseTitle, hint].join(" · ")}
+                        onClick={() => toggleRatingFilter("chess.com")}
+                      >
+                        {content}
+                      </button>
+                    );
+                  })()}
               </div>
               {(student.uscfId || (student.isActive && student.chessComId)) && (
                 <button
@@ -1885,13 +2512,26 @@ export default function StudentDetailClient({
               </button>
             </div>
           )}
-          {visibleRatings.length === 0 ? (
+          {baseVisibleRatings.length === 0 ? (
             <div className="empty-state">
               <p className="empty-state-desc" style={{ marginBottom: 0 }}>
                 {student.isActive
                   ? "No ratings recorded yet."
                   : "No current USCF ratings recorded yet."}
               </p>
+            </div>
+          ) : filteredRatings.length === 0 ? (
+            <div className="empty-state">
+              <p className="empty-state-desc">
+                No {selectedRatingFilterLabel} ratings recorded yet.
+              </p>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setRatingFilter("all")}
+              >
+                Show All Ratings ({baseVisibleRatings.length})
+              </button>
             </div>
           ) : (
             <div className="table-wrap">
@@ -1901,11 +2541,10 @@ export default function StudentDetailClient({
                     <th>Source</th>
                     <th>Rating</th>
                     <th>Recorded</th>
-                    <th />
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleRatings.map((r) => {
+                  {filteredRatings.map((r) => {
                     const provTag = formatProvisionalTag(
                       r.isProvisional,
                       r.provisionalGames
@@ -1940,7 +2579,9 @@ export default function StudentDetailClient({
                           >
                             {isUpcomingOfficial
                               ? "USCF Official (Upcoming)"
-                              : r.source}
+                              : student.isActive
+                                ? formatRatingSourceOptionLabel(r.source)
+                                : r.source}
                           </span>
                         </td>
                         <td className="tabular">
@@ -1982,16 +2623,6 @@ export default function StudentDetailClient({
                             </div>
                           )}
                         </td>
-                        <td className="text-right">
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-sm"
-                            disabled={busy}
-                            onClick={() => deleteRating(r.id)}
-                          >
-                            Delete
-                          </button>
-                        </td>
                       </tr>
                     );
                   })}
@@ -2013,7 +2644,7 @@ export default function StudentDetailClient({
                 >
                   {RATING_SOURCES.map((src) => (
                     <option key={src} value={src}>
-                      {src}
+                      {formatRatingSourceOptionLabel(src)}
                     </option>
                   ))}
                 </select>
@@ -2132,7 +2763,6 @@ export default function StudentDetailClient({
                     <th>Type</th>
                     <th className="text-right">Rank</th>
                     <th>Date / Time</th>
-                    <th />
                   </tr>
                 </thead>
                 <tbody>
@@ -2146,16 +2776,6 @@ export default function StudentDetailClient({
                       </td>
                       <td className="tabular sub-text" style={{ display: "table-cell" }}>
                         {formatDateTime(st.datetime)}
-                      </td>
-                      <td className="text-right">
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          disabled={busy}
-                          onClick={() => deleteStanding(st.id)}
-                        >
-                          Delete
-                        </button>
                       </td>
                     </tr>
                   ))}
@@ -2457,15 +3077,31 @@ export default function StudentDetailClient({
         <section className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Payment History</h2>
+              <h2 className="card-title">
+                {student.household
+                  ? "Household Payment History"
+                  : "Payment History"}
+              </h2>
               <p className="card-subtitle tabular" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <span>
                   Paid: <strong>{formatCurrency(student.totalPaid)}</strong>
                 </span>
                 <span>·</span>
                 <span>
-                  Charged: <strong>{formatCurrency(student.totalCharged)}</strong>
+                  {student.household && student.household.students.length > 1
+                    ? "Household Charged: "
+                    : "Charged: "}
+                  <strong>{formatCurrency(student.totalCharged)}</strong>
                 </span>
+                {student.household && student.household.students.length > 1 && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      {student.name}:{" "}
+                      <strong>{formatCurrency(student.studentTotalCharged)}</strong>
+                    </span>
+                  </>
+                )}
                 {(() => {
                   const status = getBalanceStatus(student.currentBalance);
                   if (status === "owes") {
@@ -2491,125 +3127,163 @@ export default function StudentDetailClient({
               </p>
             </div>
             <Link
-              href={`/payments?student=${student.id}`}
+              href={
+                student.household
+                  ? `/payments?household=${student.household.id}`
+                  : "/payments"
+              }
               className="btn btn-secondary btn-sm"
             >
               Monthly Statement →
             </Link>
           </div>
-          {student.payments.length === 0 ? (
+          {!student.household ? (
             <div className="empty-state">
               <p className="empty-state-desc" style={{ marginBottom: 0 }}>
-                No payments recorded yet.
+                Assign a household above to record and view parent payments.
               </p>
             </div>
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Date / Time</th>
-                    <th>Source</th>
-                    <th className="text-right">Amount</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {student.payments.map((p) => (
-                    <tr key={p.id}>
-                      <td className="tabular">
-                        {formatDateTime(p.datetime)}
-                        {p.note && <span className="sub-text">{p.note}</span>}
-                      </td>
-                      <td>
-                        <span className="badge badge-neutral">{p.source}</span>
-                      </td>
-                      <td className="text-right tabular">
-                        <strong>{formatCurrency(p.amount)}</strong>
-                      </td>
-                      <td className="text-right">
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          disabled={busy}
-                          onClick={() => deletePayment(p.id)}
-                        >
-                          Delete
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <>
+              {student.payments.length === 0 ? (
+                <div className="empty-state">
+                  <p className="empty-state-desc" style={{ marginBottom: 0 }}>
+                    No payments recorded for {student.household.label} yet.
+                  </p>
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Date / Time</th>
+                        <th>Paid By</th>
+                        <th>Source</th>
+                        <th className="text-right">Amount</th>
+                        <th />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {student.payments.map((p) => (
+                        <tr key={p.id}>
+                          <td className="tabular">
+                            {formatDateTime(p.datetime)}
+                            {p.note && <span className="sub-text">{p.note}</span>}
+                          </td>
+                          <td>{p.payerName || "—"}</td>
+                          <td>
+                            <span className="badge badge-neutral">{p.source}</span>
+                          </td>
+                          <td className="text-right tabular">
+                            <strong>{formatCurrency(p.amount)}</strong>
+                          </td>
+                          <td className="text-right">
+                            <button
+                              type="button"
+                              className="btn-icon-danger"
+                              aria-label="Delete payment"
+                              title="Delete payment"
+                              disabled={busy}
+                              onClick={() => deletePayment(p.id)}
+                            >
+                              ×
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <form className="inline-form-row" onSubmit={addPayment}>
+                <div className="form-field" style={{ maxWidth: 120 }}>
+                  <label htmlFor="pay-amt" className="form-label">
+                    Amount ($)
+                  </label>
+                  <input
+                    id="pay-amt"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    className="input tabular"
+                    placeholder="100.00"
+                    value={paymentAmount}
+                    onChange={(e) => setPaymentAmount(e.target.value)}
+                  />
+                </div>
+                <div className="form-field" style={{ minWidth: 140 }}>
+                  <label htmlFor="pay-payer" className="form-label">
+                    Paid By
+                  </label>
+                  <input
+                    id="pay-payer"
+                    type="text"
+                    maxLength={120}
+                    list="student-pay-parent-options"
+                    className="input"
+                    placeholder={student.household.parentNames[0] || "Parent"}
+                    value={paymentPayerName}
+                    onChange={(e) => setPaymentPayerName(e.target.value)}
+                  />
+                  <datalist id="student-pay-parent-options">
+                    {student.household.parentNames.map((pn) => (
+                      <option key={pn} value={pn} />
+                    ))}
+                  </datalist>
+                </div>
+                <div className="form-field" style={{ maxWidth: 120 }}>
+                  <label htmlFor="pay-src" className="form-label">
+                    Source
+                  </label>
+                  <select
+                    id="pay-src"
+                    className="select"
+                    value={paymentSource}
+                    onChange={(e) =>
+                      setPaymentSource(e.target.value as PaymentSource)
+                    }
+                  >
+                    {PAYMENT_SOURCES.map((src) => (
+                      <option key={src} value={src}>
+                        {src}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-field" style={{ minWidth: 180 }}>
+                  <label htmlFor="pay-dt" className="form-label">
+                    Date & Time
+                  </label>
+                  <input
+                    id="pay-dt"
+                    type="datetime-local"
+                    className="input tabular"
+                    required
+                    value={paymentDateTime}
+                    onChange={(e) => setPaymentDateTime(e.target.value)}
+                  />
+                </div>
+                <div className="form-field" style={{ minWidth: 140 }}>
+                  <label htmlFor="pay-note" className="form-label">
+                    Note (optional)
+                  </label>
+                  <input
+                    id="pay-note"
+                    type="text"
+                    maxLength={240}
+                    className="input"
+                    placeholder="Optional memo"
+                    value={paymentNote}
+                    onChange={(e) => setPaymentNote(e.target.value)}
+                  />
+                </div>
+                <button type="submit" className="btn btn-primary" disabled={busy}>
+                  Record
+                </button>
+              </form>
+            </>
           )}
-          <form className="inline-form-row" onSubmit={addPayment}>
-            <div className="form-field" style={{ maxWidth: 120 }}>
-              <label htmlFor="pay-amt" className="form-label">
-                Amount ($)
-              </label>
-              <input
-                id="pay-amt"
-                type="number"
-                step="0.01"
-                min="0.01"
-                required
-                className="input tabular"
-                placeholder="100.00"
-                value={paymentAmount}
-                onChange={(e) => setPaymentAmount(e.target.value)}
-              />
-            </div>
-            <div className="form-field" style={{ maxWidth: 120 }}>
-              <label htmlFor="pay-src" className="form-label">
-                Source
-              </label>
-              <select
-                id="pay-src"
-                className="select"
-                value={paymentSource}
-                onChange={(e) =>
-                  setPaymentSource(e.target.value as PaymentSource)
-                }
-              >
-                {PAYMENT_SOURCES.map((src) => (
-                  <option key={src} value={src}>
-                    {src}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="form-field" style={{ minWidth: 180 }}>
-              <label htmlFor="pay-dt" className="form-label">
-                Date & Time
-              </label>
-              <input
-                id="pay-dt"
-                type="datetime-local"
-                className="input tabular"
-                required
-                value={paymentDateTime}
-                onChange={(e) => setPaymentDateTime(e.target.value)}
-              />
-            </div>
-            <div className="form-field" style={{ minWidth: 140 }}>
-              <label htmlFor="pay-note" className="form-label">
-                Note (optional)
-              </label>
-              <input
-                id="pay-note"
-                type="text"
-                maxLength={240}
-                className="input"
-                placeholder="Optional memo"
-                value={paymentNote}
-                onChange={(e) => setPaymentNote(e.target.value)}
-              />
-            </div>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              Record
-            </button>
-          </form>
         </section>
         )}
       </div>
@@ -2741,7 +3415,11 @@ export default function StudentDetailClient({
                 <section className="card">
                   <div className="card-header">
                     <div>
-                      <h3 className="card-title">Payment History</h3>
+                      <h3 className="card-title">
+                        {student.household
+                          ? "Household Payment History"
+                          : "Payment History"}
+                      </h3>
                       <p
                         className="card-subtitle tabular"
                         style={{
@@ -2762,7 +3440,11 @@ export default function StudentDetailClient({
                       </p>
                     </div>
                     <Link
-                      href={`/payments?student=${student.id}`}
+                      href={
+                        student.household
+                          ? `/payments?household=${student.household.id}`
+                          : "/payments"
+                      }
                       className="btn btn-secondary btn-sm"
                     >
                       Monthly Statement →
@@ -2780,6 +3462,7 @@ export default function StudentDetailClient({
                         <thead>
                           <tr>
                             <th>Date / Time</th>
+                            <th>Paid By</th>
                             <th>Source</th>
                             <th className="text-right">Amount</th>
                           </tr>
@@ -2793,6 +3476,7 @@ export default function StudentDetailClient({
                                   <span className="sub-text">{p.note}</span>
                                 )}
                               </td>
+                              <td>{p.payerName || "—"}</td>
                               <td>
                                 <span className="badge badge-neutral">
                                   {p.source}

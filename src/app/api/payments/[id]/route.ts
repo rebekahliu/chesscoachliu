@@ -40,8 +40,10 @@ export async function PATCH(
   try {
     const db = getDb();
     const updateValues: Partial<typeof payments.$inferInsert> = {};
-    if (parsed.data.studentId !== undefined)
-      updateValues.studentId = parsed.data.studentId;
+    if (parsed.data.householdId !== undefined)
+      updateValues.householdId = parsed.data.householdId;
+    if (parsed.data.payerName !== undefined)
+      updateValues.payerName = parsed.data.payerName;
     if (parsed.data.datetime !== undefined)
       updateValues.datetime = new Date(parsed.data.datetime);
     if (parsed.data.amount !== undefined)
@@ -63,7 +65,8 @@ export async function PATCH(
       {
         payment: {
           id: updated.id,
-          studentId: updated.studentId,
+          householdId: updated.householdId,
+          payerName: updated.payerName ?? null,
           datetime: updated.datetime.toISOString(),
           amount: Number(updated.amount),
           source: updated.source,
@@ -75,7 +78,7 @@ export async function PATCH(
   } catch (err) {
     if (extractPgErrorCode(err) === "23503") {
       return NextResponse.json(
-        { error: "Selected student does not exist." },
+        { error: "Selected household does not exist." },
         { status: 400 }
       );
     }

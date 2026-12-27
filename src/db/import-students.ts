@@ -56,7 +56,7 @@ function parseCliArgs(argv: string[]): CliOptions {
 
 async function truncateAll(db: NodePgDatabase<typeof schema>) {
   await db.execute(
-    sql`TRUNCATE TABLE enrollment_overrides, schedule_overrides, availability_overrides, availability_rules, class_schedules, session_students, sessions, payments, standings, ratings, student_classes, students, classes RESTART IDENTITY CASCADE`
+    sql`TRUNCATE TABLE enrollment_overrides, schedule_overrides, availability_overrides, availability_rules, class_schedules, session_students, sessions, payments, household_payers, incoming_payments, standings, ratings, student_classes, students, households, classes RESTART IDENTITY CASCADE`
   );
 }
 

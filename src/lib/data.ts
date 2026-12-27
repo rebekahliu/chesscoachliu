@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { classifyDatabaseError, getDb, isDatabaseConfigured } from "@/db";
 import {
   availabilityOverrides,
@@ -6,6 +6,9 @@ import {
   classes,
   classSchedules,
   enrollmentOverrides,
+  householdPayers,
+  households,
+  incomingPayments,
   payments,
   ratings,
   scheduleOverrides,
@@ -19,6 +22,7 @@ import {
 } from "@/db/schema";
 import {
   computeMonthlyBookkeeping,
+  formatHouseholdLabel,
   fromCents,
   getCurrentYearMonthKey,
   getEffectiveSessionDuration,
@@ -42,6 +46,10 @@ import {
   isValidIsoDate,
   pacificDateTimeToIso,
 } from "./pacific-time";
+import {
+  findPossibleDuplicatePayment,
+  matchIncomingPaymentToHousehold,
+} from "./payment-matcher";
 import type {
   AvailabilityOverrideDto,
   AvailabilityOverrideKind,
@@ -55,6 +63,12 @@ import type {
   EnrollmentOverrideDto,
   EnrollmentOverrideKind,
   HealthPayload,
+  HouseholdOptionDto,
+  HouseholdPayerDto,
+  IncomingPaymentDto,
+  IncomingPaymentParseStatus,
+  IncomingPaymentSource,
+  IncomingPaymentStatus,
   PaymentDto,
   PaymentsBookkeepingPayloadDto,
   PaymentSource,
@@ -63,6 +77,7 @@ import type {
   RatingSnapshotDto,
   RatingSource,
   RefItem,
+  ResendConfigStatusDto,
   ScheduleOverrideDto,
   ScheduleOverrideKind,
   SessionDto,
@@ -234,7 +249,10 @@ export async function checkDatabaseHealth(): Promise<HealthPayload> {
       availability_overrides_ready: boolean;
       ratings_ready: boolean;
       standings_ready: boolean;
+      households_ready: boolean;
       payments_ready: boolean;
+      incoming_payments_ready: boolean;
+      household_payers_ready: boolean;
       sessions_ready: boolean;
       student_classes_ready: boolean;
       enrollment_overrides_ready: boolean;
@@ -250,7 +268,10 @@ export async function checkDatabaseHealth(): Promise<HealthPayload> {
         to_regclass('public.availability_overrides') IS NOT NULL AS availability_overrides_ready,
         to_regclass('public.ratings') IS NOT NULL AS ratings_ready,
         to_regclass('public.standings') IS NOT NULL AS standings_ready,
+        to_regclass('public.households') IS NOT NULL AS households_ready,
         to_regclass('public.payments') IS NOT NULL AS payments_ready,
+        to_regclass('public.incoming_payments') IS NOT NULL AS incoming_payments_ready,
+        to_regclass('public.household_payers') IS NOT NULL AS household_payers_ready,
         to_regclass('public.sessions') IS NOT NULL AS sessions_ready,
         to_regclass('public.student_classes') IS NOT NULL AS student_classes_ready,
         to_regclass('public.enrollment_overrides') IS NOT NULL AS enrollment_overrides_ready,
@@ -269,7 +290,10 @@ export async function checkDatabaseHealth(): Promise<HealthPayload> {
         row?.availability_overrides_ready &&
         row?.ratings_ready &&
         row?.standings_ready &&
+        row?.households_ready &&
         row?.payments_ready &&
+        row?.incoming_payments_ready &&
+        row?.household_payers_ready &&
         row?.sessions_ready &&
         row?.student_classes_ready &&
         row?.enrollment_overrides_ready &&
@@ -709,6 +733,56 @@ export async function getStudentsSummary(): Promise<{
   }
 }
 
+function buildHouseholdOptions(
+  householdRows: { id: number; parentNames: string[] }[],
+  studentRows: {
+    id: number;
+    name: string;
+    isActive: boolean;
+    householdId: number | null;
+  }[]
+): HouseholdOptionDto[] {
+  const studentsByHh = new Map<number, StudentOptionItem[]>();
+  for (const hh of householdRows) {
+    studentsByHh.set(hh.id, []);
+  }
+  for (const st of studentRows) {
+    if (st.householdId === null) continue;
+    const list = studentsByHh.get(st.householdId);
+    if (!list) continue;
+    list.push({ id: st.id, name: st.name, isActive: st.isActive });
+  }
+  for (const list of studentsByHh.values()) {
+    list.sort((a, b) => a.name.localeCompare(b.name));
+  }
+  return householdRows
+    .map((hh) => ({
+      id: hh.id,
+      parentNames: hh.parentNames,
+      label: formatHouseholdLabel(hh.parentNames),
+      students: studentsByHh.get(hh.id) ?? [],
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export async function getHouseholdsList(): Promise<HouseholdOptionDto[]> {
+  const db = getDb();
+  const [householdRows, studentRows] = await Promise.all([
+    db
+      .select({ id: households.id, parentNames: households.parentNames })
+      .from(households),
+    db
+      .select({
+        id: students.id,
+        name: students.name,
+        isActive: students.isActive,
+        householdId: students.householdId,
+      })
+      .from(students),
+  ]);
+  return buildHouseholdOptions(householdRows, studentRows);
+}
+
 export async function getStudentDetail(id: number): Promise<{
   dbStatus: DatabaseStatus;
   student: StudentDetailDto | null;
@@ -733,8 +807,9 @@ export async function getStudentDetail(id: number): Promise<{
       allSessionStudents,
       studentRatings,
       studentStandings,
-      studentPayments,
+      householdPayments,
       allStudents,
+      allHouseholdRows,
     ] = await Promise.all([
       db.select().from(classes).orderBy(classes.name, classes.id),
       db.select().from(classSchedules),
@@ -759,18 +834,28 @@ export async function getStudentDetail(id: number): Promise<{
         .from(standings)
         .where(eq(standings.studentId, id))
         .orderBy(desc(standings.datetime), asc(standings.ranking), desc(standings.id)),
-      db
-        .select()
-        .from(payments)
-        .where(eq(payments.studentId, id))
-        .orderBy(desc(payments.datetime), desc(payments.id)),
+      student.householdId !== null
+        ? db
+            .select()
+            .from(payments)
+            .where(eq(payments.householdId, student.householdId))
+            .orderBy(desc(payments.datetime), desc(payments.id))
+        : Promise.resolve([]),
       db
         .select({
           id: students.id,
           name: students.name,
           isActive: students.isActive,
+          city: students.city,
+          householdId: students.householdId,
         })
         .from(students),
+      db
+        .select({
+          id: households.id,
+          parentNames: households.parentNames,
+        })
+        .from(households),
     ]);
 
     const schedulesByClass = groupSchedulesByClass(scheduleRows);
@@ -860,7 +945,6 @@ export async function getStudentDetail(id: number): Promise<{
       }
     }
 
-    let totalChargedCents = 0;
     const sessionDtos: SessionDto[] = allSessionRows
       .filter((s) => attendedSessionIds.has(s.id))
       .map((s) => {
@@ -888,7 +972,6 @@ export async function getStudentDetail(id: number): Promise<{
           priceOverride,
           effectiveDuration
         );
-        totalChargedCents += toCents(effectiveRate);
 
         return {
           id: s.id,
@@ -920,16 +1003,54 @@ export async function getStudentDetail(id: number): Promise<{
       ranking: st.ranking,
     }));
 
+    const allHouseholds = buildHouseholdOptions(allHouseholdRows, allStudents);
+    const household =
+      student.householdId !== null
+        ? (allHouseholds.find((h) => h.id === student.householdId) ?? null)
+        : null;
+    const householdStudentIds = new Set(
+      household ? household.students.map((s) => s.id) : [id]
+    );
+
+    let totalChargedCents = 0;
+    for (const s of allSessionRows) {
+      const sIds = studentIdsBySession.get(s.id) ?? [];
+      let householdAttendeeCount = 0;
+      for (const sid of sIds) {
+        if (householdStudentIds.has(sid)) {
+          householdAttendeeCount += 1;
+        }
+      }
+      if (householdAttendeeCount === 0) continue;
+      const cls = s.classId !== null ? classById.get(s.classId) : undefined;
+      const effectiveDuration = getEffectiveSessionDuration(
+        s.duration ?? null,
+        cls?.duration
+      );
+      const priceOverride =
+        s.pricePerStudent !== null && s.pricePerStudent !== undefined
+          ? Number(s.pricePerStudent)
+          : null;
+      const effectiveRate = getEffectiveSessionRate(
+        sIds.length,
+        priceOverride,
+        effectiveDuration
+      );
+      totalChargedCents += toCents(effectiveRate) * householdAttendeeCount;
+    }
+
     let totalPaidCents = 0;
-    const paymentDtos: PaymentDto[] = studentPayments.map((p) => {
+    const householdLabel = household?.label ?? "";
+    const paymentDtos: PaymentDto[] = householdPayments.map((p) => {
       const amount = Number(p.amount);
       if (Number.isFinite(amount)) {
         totalPaidCents += toCents(amount);
       }
       return {
         id: p.id,
-        studentId: p.studentId,
-        studentName: student.name,
+        householdId: p.householdId,
+        householdLabel: householdLabel || `Household #${p.householdId}`,
+        payerName: p.payerName ?? null,
         datetime: p.datetime.toISOString(),
         amount,
         source: p.source as PaymentSource,
@@ -945,6 +1066,12 @@ export async function getStudentDetail(id: number): Promise<{
     );
     const validTempClassIds = studentResolvedToday.tempClassIds.filter((cid) =>
       classById.has(cid)
+    );
+
+    const existingCities = pickCanonicalCities(allStudents.map((st) => st.city));
+    const studentTotalChargedCents = sessionDtos.reduce(
+      (sum, s) => sum + toCents(s.effectiveRatePerStudent),
+      0
     );
 
     return {
@@ -968,6 +1095,7 @@ export async function getStudentDetail(id: number): Promise<{
         birthday: student.birthday,
         grade: student.grade ?? null,
         city: student.city ?? null,
+        existingCities,
         classIds: enrolledClasses.map((c) => c.id),
         classes: enrolledClasses,
         baseClassIds: baseClasses.map((c) => c.id),
@@ -978,7 +1106,11 @@ export async function getStudentDetail(id: number): Promise<{
         ratings: ratingDtos,
         standings: standingDtos,
         sessions: sessionDtos,
+        householdId: student.householdId ?? null,
+        household,
+        allHouseholds,
         payments: paymentDtos,
+        studentTotalCharged: fromCents(studentTotalChargedCents),
         totalPaid: fromCents(totalPaidCents),
         totalCharged: fromCents(totalChargedCents),
         currentBalance: fromCents(totalPaidCents - totalChargedCents),
@@ -1277,7 +1409,7 @@ export async function getSessionsList(): Promise<{
 export async function getPaymentsList(): Promise<{
   dbStatus: DatabaseStatus;
   payments: PaymentDto[];
-  students: RefItem[];
+  households: HouseholdOptionDto[];
   summary: PaymentSummaryDto;
 }> {
   const emptySummary: PaymentSummaryDto = {
@@ -1290,30 +1422,40 @@ export async function getPaymentsList(): Promise<{
     return {
       dbStatus: unconfiguredStatus(),
       payments: [],
-      students: [],
+      households: [],
       summary: emptySummary,
     };
   }
 
   try {
     const db = getDb();
-    const [paymentRows, studentRows] = await Promise.all([
+    const [paymentRows, householdRows, studentRows] = await Promise.all([
       db.select().from(payments).orderBy(desc(payments.datetime), desc(payments.id)),
       db
-        .select({ id: students.id, name: students.name })
+        .select({ id: households.id, parentNames: households.parentNames })
+        .from(households),
+      db
+        .select({
+          id: students.id,
+          name: students.name,
+          isActive: students.isActive,
+          householdId: students.householdId,
+        })
         .from(students)
         .orderBy(students.name, students.id),
     ]);
 
-    const nameById = new Map<number, string>();
-    for (const st of studentRows) {
-      nameById.set(st.id, st.name);
+    const householdOptions = buildHouseholdOptions(householdRows, studentRows);
+    const labelByHhId = new Map<number, string>();
+    for (const hh of householdOptions) {
+      labelByHhId.set(hh.id, hh.label);
     }
 
     const paymentDtos: PaymentDto[] = paymentRows.map((p) => ({
       id: p.id,
-      studentId: p.studentId,
-      studentName: nameById.get(p.studentId) ?? `Student #${p.studentId}`,
+      householdId: p.householdId,
+      householdLabel: labelByHhId.get(p.householdId) ?? `Household #${p.householdId}`,
+      payerName: p.payerName ?? null,
       datetime: p.datetime.toISOString(),
       amount: Number(p.amount),
       source: p.source as PaymentSource,
@@ -1323,14 +1465,14 @@ export async function getPaymentsList(): Promise<{
     return {
       dbStatus: { status: "connected", schemaReady: true },
       payments: paymentDtos,
-      students: studentRows,
+      households: householdOptions,
       summary: buildPaymentSummary(paymentDtos),
     };
   } catch (err) {
     return {
       dbStatus: toDbStatusFromError(err),
       payments: [],
-      students: [],
+      households: [],
       summary: emptySummary,
     };
   }
@@ -1342,7 +1484,8 @@ export async function getPaymentsBookkeeping(
   dbStatus: DatabaseStatus;
   bookkeeping: PaymentsBookkeepingPayloadDto;
   payments: PaymentDto[];
-  students: StudentOptionItem[];
+  households: HouseholdOptionDto[];
+  students: (StudentOptionItem & { householdId: number | null })[];
   summary: PaymentSummaryDto;
 }> {
   const currentMonth = getCurrentYearMonthKey();
@@ -1358,7 +1501,8 @@ export async function getPaymentsBookkeeping(
   const emptyBookkeeping: PaymentsBookkeepingPayloadDto = {
     selectedMonth,
     currentMonth,
-    studentRows: [],
+    householdRows: [],
+    unassignedStudentRows: [],
     kpis: {
       earned: 0,
       collected: 0,
@@ -1367,7 +1511,9 @@ export async function getPaymentsBookkeeping(
       owesCount: 0,
       overpaidCount: 0,
       settledActiveCount: 0,
-      activeStudentCount: 0,
+      activeHouseholdCount: 0,
+      unassignedOwedCount: 0,
+      unassignedOwedTotal: 0,
       sessionCount: 0,
       attendanceCount: 0,
       bySource: { paypal: 0, zelle: 0, cash: 0 },
@@ -1382,6 +1528,7 @@ export async function getPaymentsBookkeeping(
       dbStatus: unconfiguredStatus(),
       bookkeeping: emptyBookkeeping,
       payments: [],
+      households: [],
       students: [],
       summary: emptySummary,
     };
@@ -1389,41 +1536,53 @@ export async function getPaymentsBookkeeping(
 
   try {
     const db = getDb();
-    const [studentRows, classRows, sessionRows, attendanceRows, paymentRows] =
-      await Promise.all([
-        db
-          .select({
-            id: students.id,
-            name: students.name,
-            isActive: students.isActive,
-          })
-          .from(students)
-          .orderBy(students.name, students.id),
-        db
-          .select({
-            id: classes.id,
-            name: classes.name,
-            location: classes.location,
-            duration: classes.duration,
-          })
-          .from(classes),
-        db.select().from(sessions),
-        db.select().from(sessionStudents),
-        db
-          .select()
-          .from(payments)
-          .orderBy(desc(payments.datetime), desc(payments.id)),
-      ]);
+    const [
+      householdRows,
+      studentRows,
+      classRows,
+      sessionRows,
+      attendanceRows,
+      paymentRows,
+    ] = await Promise.all([
+      db
+        .select({ id: households.id, parentNames: households.parentNames })
+        .from(households),
+      db
+        .select({
+          id: students.id,
+          name: students.name,
+          isActive: students.isActive,
+          householdId: students.householdId,
+        })
+        .from(students)
+        .orderBy(students.name, students.id),
+      db
+        .select({
+          id: classes.id,
+          name: classes.name,
+          location: classes.location,
+          duration: classes.duration,
+        })
+        .from(classes),
+      db.select().from(sessions),
+      db.select().from(sessionStudents),
+      db
+        .select()
+        .from(payments)
+        .orderBy(desc(payments.datetime), desc(payments.id)),
+    ]);
 
-    const nameById = new Map<number, string>();
-    for (const st of studentRows) {
-      nameById.set(st.id, st.name);
+    const householdOptions = buildHouseholdOptions(householdRows, studentRows);
+    const labelByHhId = new Map<number, string>();
+    for (const hh of householdOptions) {
+      labelByHhId.set(hh.id, hh.label);
     }
 
     const allPaymentDtos: PaymentDto[] = paymentRows.map((p) => ({
       id: p.id,
-      studentId: p.studentId,
-      studentName: nameById.get(p.studentId) ?? `Student #${p.studentId}`,
+      householdId: p.householdId,
+      householdLabel: labelByHhId.get(p.householdId) ?? `Household #${p.householdId}`,
+      payerName: p.payerName ?? null,
       datetime: p.datetime.toISOString(),
       amount: Number(p.amount),
       source: p.source as PaymentSource,
@@ -1433,6 +1592,7 @@ export async function getPaymentsBookkeeping(
     const bookkeeping = computeMonthlyBookkeeping({
       selectedMonth,
       currentMonth,
+      households: householdRows,
       students: studentRows,
       classes: classRows.map((c) => ({
         id: c.id,
@@ -1454,7 +1614,8 @@ export async function getPaymentsBookkeeping(
       sessionAttendances: attendanceRows,
       payments: paymentRows.map((p) => ({
         id: p.id,
-        studentId: p.studentId,
+        householdId: p.householdId,
+        payerName: p.payerName ?? null,
         datetime: p.datetime,
         amount: Number(p.amount),
         source: p.source as PaymentSource,
@@ -1466,6 +1627,7 @@ export async function getPaymentsBookkeeping(
       dbStatus: { status: "connected", schemaReady: true },
       bookkeeping,
       payments: allPaymentDtos,
+      households: householdOptions,
       students: studentRows,
       summary: buildPaymentSummary(allPaymentDtos),
     };
@@ -1474,6 +1636,7 @@ export async function getPaymentsBookkeeping(
       dbStatus: toDbStatusFromError(err),
       bookkeeping: emptyBookkeeping,
       payments: [],
+      households: [],
       students: [],
       summary: emptySummary,
     };
@@ -1936,4 +2099,242 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
       availabilityRules: [],
     };
   }
+}
+
+export function getResendConfigStatus(): ResendConfigStatusDto {
+  const configured = Boolean(process.env.RESEND_API_KEY?.trim());
+  const receivingAddress = process.env.RESEND_RECEIVING_ADDRESS?.trim() || null;
+  return { configured, receivingAddress };
+}
+
+export async function getPendingIncomingPaymentsData(): Promise<{
+  pendingIncomingPayments: IncomingPaymentDto[];
+  householdPayers: HouseholdPayerDto[];
+  resendConfig: ResendConfigStatusDto;
+}> {
+  const resendConfig = getResendConfigStatus();
+  if (!isDatabaseConfigured()) {
+    return {
+      pendingIncomingPayments: [],
+      householdPayers: [],
+      resendConfig,
+    };
+  }
+
+  try {
+    const db = getDb();
+    const [pendingRows, payerRows, householdRows, studentRows, recentPaymentRows] =
+      await Promise.all([
+        db
+          .select()
+          .from(incomingPayments)
+          .where(eq(incomingPayments.status, "pending"))
+          .orderBy(desc(incomingPayments.paymentDatetime), desc(incomingPayments.id)),
+        db
+          .select()
+          .from(householdPayers)
+          .orderBy(asc(householdPayers.displayLabel), asc(householdPayers.id)),
+        db
+          .select({ id: households.id, parentNames: households.parentNames })
+          .from(households),
+        db
+          .select({
+            id: students.id,
+            name: students.name,
+            isActive: students.isActive,
+            householdId: students.householdId,
+          })
+          .from(students),
+        db
+          .select()
+          .from(payments)
+          .orderBy(desc(payments.datetime), desc(payments.id))
+          .limit(500),
+      ]);
+
+    const labelByHhId = new Map<number, string>();
+    for (const hh of householdRows) {
+      labelByHhId.set(hh.id, formatHouseholdLabel(hh.parentNames));
+    }
+
+    const payerDtos: HouseholdPayerDto[] = payerRows.map((p) => ({
+      id: p.id,
+      householdId: p.householdId,
+      householdLabel:
+        labelByHhId.get(p.householdId) ?? `Household #${p.householdId}`,
+      source: (p.source as IncomingPaymentSource | null) ?? null,
+      payerNameNormalized: p.payerNameNormalized ?? null,
+      payerEmailNormalized: p.payerEmailNormalized ?? null,
+      displayLabel: p.displayLabel,
+      createdAt: p.createdAt.toISOString(),
+    }));
+
+    const matcherPayers = payerRows.map((p) => ({
+      householdId: p.householdId,
+      source: (p.source as IncomingPaymentSource | null) ?? null,
+      payerNameNormalized: p.payerNameNormalized,
+      payerEmailNormalized: p.payerEmailNormalized,
+    }));
+
+    const duplicateCandidates = recentPaymentRows.map((p) => ({
+      id: p.id,
+      householdId: p.householdId,
+      householdLabel:
+        labelByHhId.get(p.householdId) ?? `Household #${p.householdId}`,
+      payerName: p.payerName ?? null,
+      amount: Number(p.amount),
+      source: p.source as PaymentSource,
+      datetime: p.datetime,
+    }));
+
+    const pendingIncomingPayments: IncomingPaymentDto[] = pendingRows.map(
+      (row) => {
+        const parsedSource =
+          (row.parsedSource as IncomingPaymentSource | null) ?? null;
+        const amount =
+          row.amount !== null && row.amount !== undefined
+            ? Number(row.amount)
+            : null;
+        const liveMatch = matchIncomingPaymentToHousehold(
+          {
+            parsedSource,
+            payerName: row.payerName,
+            payerEmail: row.payerEmail,
+            memo: row.memo,
+          },
+          matcherPayers,
+          householdRows,
+          studentRows
+        );
+        const suggestedHouseholdId =
+          liveMatch.suggestedHouseholdId ?? row.suggestedHouseholdId ?? null;
+        const matchReason = liveMatch.matchReason ?? row.matchReason ?? null;
+
+        const possibleDuplicate = findPossibleDuplicatePayment(
+          {
+            amount,
+            parsedSource,
+            paymentDatetime: row.paymentDatetime ?? row.emailReceivedAt,
+            suggestedHouseholdId,
+          },
+          duplicateCandidates
+        );
+
+        return {
+          id: row.id,
+          status: row.status as IncomingPaymentStatus,
+          emailMessageId: row.emailMessageId,
+          transactionRef: row.transactionRef ?? null,
+          parsedSource,
+          parseStatus: row.parseStatus as IncomingPaymentParseStatus,
+          amount,
+          paymentDatetime: row.paymentDatetime
+            ? row.paymentDatetime.toISOString()
+            : null,
+          payerName: row.payerName ?? null,
+          payerEmail: row.payerEmail ?? null,
+          memo: row.memo ?? null,
+          suggestedHouseholdId,
+          matchedStudentIds: liveMatch.matchedStudentIds,
+          matchReason,
+          rawSubject: row.rawSubject ?? null,
+          rawFrom: row.rawFrom ?? null,
+          rawTo: row.rawTo ?? null,
+          rawText: row.rawText ?? null,
+          emailReceivedAt: row.emailReceivedAt.toISOString(),
+          reviewedAt: row.reviewedAt ? row.reviewedAt.toISOString() : null,
+          createdAt: row.createdAt.toISOString(),
+          possibleDuplicate,
+        };
+      }
+    );
+
+    return {
+      pendingIncomingPayments,
+      householdPayers: payerDtos,
+      resendConfig,
+    };
+  } catch {
+    return {
+      pendingIncomingPayments: [],
+      householdPayers: [],
+      resendConfig,
+    };
+  }
+}
+
+function startsWithUppercase(value: string): boolean {
+  const first = value.charAt(0);
+  return first !== first.toLowerCase() && first === first.toUpperCase();
+}
+
+function pickCanonicalSpelling(variants: Map<string, number>): string {
+  const ranked = [...variants.entries()].sort(([a, countA], [b, countB]) => {
+    if (countB !== countA) return countB - countA;
+    const upperA = startsWithUppercase(a);
+    const upperB = startsWithUppercase(b);
+    if (upperA !== upperB) return upperA ? -1 : 1;
+    return a.localeCompare(b);
+  });
+  return ranked[0][0];
+}
+
+export function pickCanonicalCities(
+  rawCities: (string | null | undefined)[]
+): string[] {
+  const groups = new Map<string, Map<string, number>>();
+  for (const raw of rawCities) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    let variants = groups.get(lower);
+    if (!variants) {
+      variants = new Map<string, number>();
+      groups.set(lower, variants);
+    }
+    variants.set(trimmed, (variants.get(trimmed) ?? 0) + 1);
+  }
+
+  return [...groups.values()]
+    .map(pickCanonicalSpelling)
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+}
+
+export async function resolveCanonicalCityFromDb(
+  city: string | null | undefined,
+  excludeStudentId?: number
+): Promise<string | null> {
+  const trimmed = city?.trim();
+  if (!trimmed) return null;
+
+  const db = getDb();
+  const normalizedTarget = trimmed.toLowerCase();
+  const whereClause =
+    excludeStudentId !== undefined
+      ? and(
+          isNotNull(students.city),
+          sql`lower(btrim(${students.city})) = ${normalizedTarget}`,
+          ne(students.id, excludeStudentId)
+        )
+      : and(
+          isNotNull(students.city),
+          sql`lower(btrim(${students.city})) = ${normalizedTarget}`
+        );
+
+  const rows = await db
+    .select({ city: students.city })
+    .from(students)
+    .where(whereClause);
+
+  if (rows.length === 0) return trimmed;
+
+  const variants = new Map<string, number>();
+  for (const row of rows) {
+    const existing = row.city?.trim();
+    if (!existing) continue;
+    variants.set(existing, (variants.get(existing) ?? 0) + 1);
+  }
+  if (variants.size === 0) return trimmed;
+
+  return pickCanonicalSpelling(variants);
 }

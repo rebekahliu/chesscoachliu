@@ -1,18 +1,25 @@
 import type {
   BalanceStatus,
   ClassLocation,
+  HouseholdMonthSessionDto,
+  HouseholdMonthlyBalanceDto,
   MonthlyBookkeepingKpisDto,
   MonthlyEarningsDto,
   PaymentDto,
   PaymentsBookkeepingPayloadDto,
   PaymentSource,
-  StudentMonthlyBalanceDto,
-  StudentMonthSessionDto,
+  StudentOptionItem,
+  UnassignedStudentBalanceDto,
   YearlyEarningsDto,
 } from "./types";
 
 export const COACH_TIMEZONE =
   process.env.NEXT_PUBLIC_COACH_TIMEZONE?.trim() || "America/Los_Angeles";
+
+export function formatHouseholdLabel(parentNames: string[]): string {
+  const cleaned = parentNames.map((n) => n.trim()).filter(Boolean);
+  return cleaned.length > 0 ? cleaned.join(" & ") : "Unnamed Household";
+}
 
 export function toCents(amount: number): number {
   return Math.round(amount * 100);
@@ -172,7 +179,13 @@ export function formatShortYearMonthLabel(monthKey: string): string {
 export interface ComputeBookkeepingInput {
   selectedMonth: string;
   currentMonth?: string;
-  students: { id: number; name: string; isActive?: boolean }[];
+  households: { id: number; parentNames: string[] }[];
+  students: {
+    id: number;
+    name: string;
+    isActive?: boolean;
+    householdId: number | null;
+  }[];
   classes: { id: number; name: string; location: ClassLocation; duration: number }[];
   sessions: {
     id: number;
@@ -185,7 +198,8 @@ export interface ComputeBookkeepingInput {
   sessionAttendances: { sessionId: number; studentId: number }[];
   payments: {
     id: number;
-    studentId: number;
+    householdId: number;
+    payerName: string | null;
     datetime: Date | string;
     amount: number;
     source: PaymentSource;
@@ -230,9 +244,37 @@ export function computeMonthlyBookkeeping(
     ? input.selectedMonth
     : currentMonth;
 
-  const studentNameById = new Map<number, string>();
+  const householdLabelById = new Map<number, string>();
+  const studentsByHousehold = new Map<number, StudentOptionItem[]>();
+  for (const hh of input.households) {
+    householdLabelById.set(hh.id, formatHouseholdLabel(hh.parentNames));
+    studentsByHousehold.set(hh.id, []);
+  }
+
+  const studentById = new Map<
+    number,
+    { id: number; name: string; isActive: boolean; householdId: number | null }
+  >();
   for (const st of input.students) {
-    studentNameById.set(st.id, st.name);
+    const validHouseholdId =
+      st.householdId !== null && householdLabelById.has(st.householdId)
+        ? st.householdId
+        : null;
+    const info = {
+      id: st.id,
+      name: st.name,
+      isActive: st.isActive ?? true,
+      householdId: validHouseholdId,
+    };
+    studentById.set(st.id, info);
+    if (validHouseholdId !== null) {
+      const list = studentsByHousehold.get(validHouseholdId) ?? [];
+      list.push({ id: info.id, name: info.name, isActive: info.isActive });
+      studentsByHousehold.set(validHouseholdId, list);
+    }
+  }
+  for (const list of studentsByHousehold.values()) {
+    list.sort((a, b) => a.name.localeCompare(b.name));
   }
 
   const classById = new Map<
@@ -272,13 +314,18 @@ export function computeMonthlyBookkeeping(
     return acc;
   };
 
-  // Per-student tracking
+  // Per-household tracking
   const priorChargedCents = new Map<number, number>();
   const priorPaidCents = new Map<number, number>();
   const monthChargedCents = new Map<number, number>();
   const monthPaidCents = new Map<number, number>();
-  const monthSessionsByStudent = new Map<number, StudentMonthSessionDto[]>();
-  const monthPaymentsByStudent = new Map<number, PaymentDto[]>();
+  const monthSessionsByHousehold = new Map<number, HouseholdMonthSessionDto[]>();
+  const monthPaymentsByHousehold = new Map<number, PaymentDto[]>();
+
+  // Unassigned student tracking (students with householdId === null)
+  const unassignedPriorChargedCents = new Map<number, number>();
+  const unassignedMonthChargedCents = new Map<number, number>();
+  const unassignedMonthSessionCount = new Map<number, number>();
 
   // Process all sessions
   for (const s of input.sessions) {
@@ -320,27 +367,57 @@ export function computeMonthlyBookkeeping(
 
     if (monthKey < selectedMonth) {
       for (const sid of attendeeIds) {
-        priorChargedCents.set(sid, (priorChargedCents.get(sid) ?? 0) + rateCents);
+        const st = studentById.get(sid);
+        if (!st) continue;
+        if (st.householdId !== null) {
+          priorChargedCents.set(
+            st.householdId,
+            (priorChargedCents.get(st.householdId) ?? 0) + rateCents
+          );
+        } else {
+          unassignedPriorChargedCents.set(
+            sid,
+            (unassignedPriorChargedCents.get(sid) ?? 0) + rateCents
+          );
+        }
       }
     } else if (monthKey === selectedMonth) {
       const isoDt = toIsoString(s.datetime);
       for (const sid of attendeeIds) {
-        monthChargedCents.set(sid, (monthChargedCents.get(sid) ?? 0) + rateCents);
-        const list = monthSessionsByStudent.get(sid) ?? [];
-        list.push({
-          sessionId: s.id,
-          datetime: isoDt,
-          classId: s.classId,
-          className: cls?.name ?? s.title ?? null,
-          classLocation: cls?.location ?? null,
-          classDuration: cls?.duration ?? null,
-          effectiveDuration,
-          isCustomDuration,
-          attendeeCount,
-          rate: effectiveRate,
-          isCustomRate,
-        });
-        monthSessionsByStudent.set(sid, list);
+        const st = studentById.get(sid);
+        if (!st) continue;
+        if (st.householdId !== null) {
+          monthChargedCents.set(
+            st.householdId,
+            (monthChargedCents.get(st.householdId) ?? 0) + rateCents
+          );
+          const list = monthSessionsByHousehold.get(st.householdId) ?? [];
+          list.push({
+            sessionId: s.id,
+            studentId: st.id,
+            studentName: st.name,
+            datetime: isoDt,
+            classId: s.classId,
+            className: cls?.name ?? s.title ?? null,
+            classLocation: cls?.location ?? null,
+            classDuration: cls?.duration ?? null,
+            effectiveDuration,
+            isCustomDuration,
+            attendeeCount,
+            rate: effectiveRate,
+            isCustomRate,
+          });
+          monthSessionsByHousehold.set(st.householdId, list);
+        } else {
+          unassignedMonthChargedCents.set(
+            sid,
+            (unassignedMonthChargedCents.get(sid) ?? 0) + rateCents
+          );
+          unassignedMonthSessionCount.set(
+            sid,
+            (unassignedMonthSessionCount.get(sid) ?? 0) + 1
+          );
+        }
       }
     }
   }
@@ -366,14 +443,16 @@ export function computeMonthlyBookkeeping(
 
     if (monthKey < selectedMonth) {
       priorPaidCents.set(
-        p.studentId,
-        (priorPaidCents.get(p.studentId) ?? 0) + amountCents
+        p.householdId,
+        (priorPaidCents.get(p.householdId) ?? 0) + amountCents
       );
     } else if (monthKey === selectedMonth) {
       const dto: PaymentDto = {
         id: p.id,
-        studentId: p.studentId,
-        studentName: studentNameById.get(p.studentId) ?? `Student #${p.studentId}`,
+        householdId: p.householdId,
+        householdLabel:
+          householdLabelById.get(p.householdId) ?? `Household #${p.householdId}`,
+        payerName: p.payerName ?? null,
         datetime: toIsoString(p.datetime),
         amount: fromCents(amountCents),
         source: p.source,
@@ -381,12 +460,12 @@ export function computeMonthlyBookkeeping(
       };
       selectedMonthPayments.push(dto);
       monthPaidCents.set(
-        p.studentId,
-        (monthPaidCents.get(p.studentId) ?? 0) + amountCents
+        p.householdId,
+        (monthPaidCents.get(p.householdId) ?? 0) + amountCents
       );
-      const list = monthPaymentsByStudent.get(p.studentId) ?? [];
+      const list = monthPaymentsByHousehold.get(p.householdId) ?? [];
       list.push(dto);
-      monthPaymentsByStudent.set(p.studentId, list);
+      monthPaymentsByHousehold.set(p.householdId, list);
     }
   }
 
@@ -396,27 +475,31 @@ export function computeMonthlyBookkeeping(
     return tCmp !== 0 ? tCmp : b.id - a.id;
   });
 
-  // Build per-student rows & KPI aggregates
+  // Build per-household rows & KPI aggregates
   let totalOwedCents = 0;
   let totalOverpaidCents = 0;
   let owesCount = 0;
   let overpaidCount = 0;
   let settledActiveCount = 0;
-  let activeStudentCount = 0;
+  let activeHouseholdCount = 0;
 
-  const studentRows: StudentMonthlyBalanceDto[] = input.students.map((st) => {
-    const pCharged = priorChargedCents.get(st.id) ?? 0;
-    const pPaid = priorPaidCents.get(st.id) ?? 0;
-    const mCharged = monthChargedCents.get(st.id) ?? 0;
-    const mPaid = monthPaidCents.get(st.id) ?? 0;
+  const householdRows: HouseholdMonthlyBalanceDto[] = input.households.map((hh) => {
+    const hhStudents = studentsByHousehold.get(hh.id) ?? [];
+    const hasActiveStudent = hhStudents.some((st) => st.isActive);
+    const pCharged = priorChargedCents.get(hh.id) ?? 0;
+    const pPaid = priorPaidCents.get(hh.id) ?? 0;
+    const mCharged = monthChargedCents.get(hh.id) ?? 0;
+    const mPaid = monthPaidCents.get(hh.id) ?? 0;
     const priorBalCents = pPaid - pCharged;
     const endingBalCents = priorBalCents - mCharged + mPaid;
 
-    const sessions = (monthSessionsByStudent.get(st.id) ?? []).sort((a, b) => {
+    const sessions = (monthSessionsByHousehold.get(hh.id) ?? []).sort((a, b) => {
       const tCmp = Date.parse(b.datetime) - Date.parse(a.datetime);
-      return tCmp !== 0 ? tCmp : b.sessionId - a.sessionId;
+      if (tCmp !== 0) return tCmp;
+      if (b.sessionId !== a.sessionId) return b.sessionId - a.sessionId;
+      return a.studentName.localeCompare(b.studentName);
     });
-    const payments = (monthPaymentsByStudent.get(st.id) ?? []).sort((a, b) => {
+    const payments = (monthPaymentsByHousehold.get(hh.id) ?? []).sort((a, b) => {
       const tCmp = Date.parse(b.datetime) - Date.parse(a.datetime);
       return tCmp !== 0 ? tCmp : b.id - a.id;
     });
@@ -431,7 +514,7 @@ export function computeMonthlyBookkeeping(
       endingBalCents !== 0;
 
     if (hasActivityOrBalance) {
-      activeStudentCount += 1;
+      activeHouseholdCount += 1;
       if (status === "settled") {
         settledActiveCount += 1;
       }
@@ -445,9 +528,12 @@ export function computeMonthlyBookkeeping(
     }
 
     return {
-      studentId: st.id,
-      studentName: st.name,
-      isActive: st.isActive ?? true,
+      householdId: hh.id,
+      householdLabel:
+        householdLabelById.get(hh.id) ?? formatHouseholdLabel(hh.parentNames),
+      parentNames: hh.parentNames,
+      students: hhStudents,
+      hasActiveStudent,
       priorBalance: fromCents(priorBalCents),
       monthSessionCount: sessions.length,
       monthCharged: fromCents(mCharged),
@@ -461,19 +547,51 @@ export function computeMonthlyBookkeeping(
   });
 
   // Default order: largest owed first, then largest overpaid, then settled, then A-Z
-  studentRows.sort((a, b) => {
+  householdRows.sort((a, b) => {
     const rank = (s: BalanceStatus) => (s === "owes" ? 0 : s === "overpaid" ? 1 : 2);
     const rDiff = rank(a.status) - rank(b.status);
     if (rDiff !== 0) return rDiff;
     if (a.status === "owes") {
-      // most negative first
       const amtDiff = a.endingBalance - b.endingBalance;
       if (amtDiff !== 0) return amtDiff;
     } else if (a.status === "overpaid") {
-      // largest credit first
       const amtDiff = b.endingBalance - a.endingBalance;
       if (amtDiff !== 0) return amtDiff;
     }
+    return a.householdLabel.localeCompare(b.householdLabel);
+  });
+
+  // Build unassigned students rows (for students without a household yet)
+  let unassignedOwedCount = 0;
+  let unassignedOwedCents = 0;
+  const unassignedStudentRows: UnassignedStudentBalanceDto[] = [];
+
+  for (const st of studentById.values()) {
+    if (st.householdId !== null) continue;
+    const pCharged = unassignedPriorChargedCents.get(st.id) ?? 0;
+    const mCharged = unassignedMonthChargedCents.get(st.id) ?? 0;
+    const mSessions = unassignedMonthSessionCount.get(st.id) ?? 0;
+    const totalUnpaidCents = pCharged + mCharged;
+    if (totalUnpaidCents > 0) {
+      unassignedOwedCount += 1;
+      unassignedOwedCents += totalUnpaidCents;
+      totalOwedCents += totalUnpaidCents;
+    }
+    if (st.isActive || totalUnpaidCents > 0) {
+      unassignedStudentRows.push({
+        studentId: st.id,
+        studentName: st.name,
+        isActive: st.isActive,
+        priorCharged: fromCents(pCharged),
+        monthSessionCount: mSessions,
+        monthCharged: fromCents(mCharged),
+        totalUnpaid: fromCents(totalUnpaidCents),
+      });
+    }
+  }
+
+  unassignedStudentRows.sort((a, b) => {
+    if (b.totalUnpaid !== a.totalUnpaid) return b.totalUnpaid - a.totalUnpaid;
     return a.studentName.localeCompare(b.studentName);
   });
 
@@ -487,7 +605,9 @@ export function computeMonthlyBookkeeping(
     owesCount,
     overpaidCount,
     settledActiveCount,
-    activeStudentCount,
+    activeHouseholdCount,
+    unassignedOwedCount,
+    unassignedOwedTotal: fromCents(unassignedOwedCents),
     sessionCount: selectedAcc.sessionCount,
     attendanceCount: selectedAcc.attendanceCount,
     bySource: {
@@ -530,7 +650,8 @@ export function computeMonthlyBookkeeping(
   return {
     selectedMonth,
     currentMonth,
-    studentRows,
+    householdRows,
+    unassignedStudentRows,
     kpis,
     monthPayments: selectedMonthPayments,
     monthlyEarnings,

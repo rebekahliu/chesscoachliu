@@ -29,6 +29,7 @@ export async function GET(request: Request) {
     {
       bookkeeping: result.bookkeeping,
       payments: result.payments,
+      households: result.households,
       students: result.students,
       summary: result.summary,
     },
@@ -59,7 +60,8 @@ export async function POST(request: Request) {
     const [created] = await db
       .insert(payments)
       .values({
-        studentId: parsed.data.studentId,
+        householdId: parsed.data.householdId,
+        payerName: parsed.data.payerName ?? null,
         datetime: new Date(parsed.data.datetime),
         amount: parsed.data.amount.toFixed(2),
         source: parsed.data.source,
@@ -71,7 +73,8 @@ export async function POST(request: Request) {
       {
         payment: {
           id: created.id,
-          studentId: created.studentId,
+          householdId: created.householdId,
+          payerName: created.payerName ?? null,
           datetime: created.datetime.toISOString(),
           amount: Number(created.amount),
           source: created.source,
@@ -83,7 +86,7 @@ export async function POST(request: Request) {
   } catch (err) {
     if (extractPgErrorCode(err) === "23503") {
       return NextResponse.json(
-        { error: "Selected student does not exist." },
+        { error: "Selected household does not exist." },
         { status: 400 }
       );
     }

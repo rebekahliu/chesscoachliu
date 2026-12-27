@@ -14,27 +14,42 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 
-export const students = pgTable("students", {
+export const households = pgTable("households", {
   id: serial("id").primaryKey(),
-  name: text("name").notNull(),
-  gender: text("gender"),
-  isActive: boolean("is_active").default(true).notNull(),
-  uscfId: text("uscf_id"),
-  chessComId: text("chess_com_id"),
-  uscfSyncedAt: timestamp("uscf_synced_at", { withTimezone: true }),
-  chessComSyncedAt: timestamp("chess_com_synced_at", { withTimezone: true }),
-  uscfSyncError: text("uscf_sync_error"),
-  chessComSyncError: text("chess_com_sync_error"),
-  uscfOfficialSyncedCycle: date("uscf_official_synced_cycle"),
-  uscfStandingsSyncedReportDate: date("uscf_standings_synced_report_date"),
-  startDate: date("start_date"),
-  birthday: date("birthday"),
-  grade: text("grade"),
-  city: text("city"),
+  parentNames: text("parent_names").array().notNull(),
   createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
 });
+
+export const students = pgTable(
+  "students",
+  {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull(),
+    gender: text("gender"),
+    isActive: boolean("is_active").default(true).notNull(),
+    householdId: integer("household_id").references(() => households.id, {
+      onDelete: "set null",
+    }),
+    uscfId: text("uscf_id"),
+    chessComId: text("chess_com_id"),
+    uscfSyncedAt: timestamp("uscf_synced_at", { withTimezone: true }),
+    chessComSyncedAt: timestamp("chess_com_synced_at", { withTimezone: true }),
+    uscfSyncError: text("uscf_sync_error"),
+    chessComSyncError: text("chess_com_sync_error"),
+    uscfOfficialSyncedCycle: date("uscf_official_synced_cycle"),
+    uscfStandingsSyncedReportDate: date("uscf_standings_synced_report_date"),
+    startDate: date("start_date"),
+    birthday: date("birthday"),
+    grade: text("grade"),
+    city: text("city"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [index("students_household_id_idx").on(table.householdId)]
+);
 
 export const classes = pgTable("classes", {
   id: serial("id").primaryKey(),
@@ -136,16 +151,97 @@ export const standings = pgTable("standings", {
   ranking: integer("ranking").notNull(),
 });
 
-export const payments = pgTable("payments", {
-  id: serial("id").primaryKey(),
-  studentId: integer("student_id")
-    .notNull()
-    .references(() => students.id, { onDelete: "cascade" }),
-  datetime: timestamp("datetime", { withTimezone: true }).notNull(),
-  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
-  source: text("source").notNull(),
-  note: text("note"),
-});
+export const incomingPayments = pgTable(
+  "incoming_payments",
+  {
+    id: serial("id").primaryKey(),
+    status: text("status").notNull().default("pending"),
+    emailMessageId: text("email_message_id").notNull(),
+    transactionRef: text("transaction_ref"),
+    parsedSource: text("parsed_source"),
+    parseStatus: text("parse_status").notNull().default("parsed"),
+    amount: numeric("amount", { precision: 10, scale: 2 }),
+    paymentDatetime: timestamp("payment_datetime", { withTimezone: true }),
+    payerName: text("payer_name"),
+    payerEmail: text("payer_email"),
+    memo: text("memo"),
+    suggestedHouseholdId: integer("suggested_household_id").references(
+      () => households.id,
+      { onDelete: "set null" }
+    ),
+    matchReason: text("match_reason"),
+    rawSubject: text("raw_subject"),
+    rawFrom: text("raw_from"),
+    rawTo: text("raw_to"),
+    rawText: text("raw_text"),
+    emailReceivedAt: timestamp("email_received_at", {
+      withTimezone: true,
+    }).notNull(),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("incoming_payments_email_message_id_unique").on(
+      table.emailMessageId
+    ),
+    uniqueIndex("incoming_payments_source_tx_ref_unique")
+      .on(table.parsedSource, table.transactionRef)
+      .where(
+        sql`${table.parsedSource} IS NOT NULL AND ${table.transactionRef} IS NOT NULL`
+      ),
+    index("incoming_payments_status_created_idx").on(
+      table.status,
+      table.createdAt
+    ),
+  ]
+);
+
+export const householdPayers = pgTable(
+  "household_payers",
+  {
+    id: serial("id").primaryKey(),
+    householdId: integer("household_id")
+      .notNull()
+      .references(() => households.id, { onDelete: "cascade" }),
+    source: text("source"),
+    payerNameNormalized: text("payer_name_normalized"),
+    payerEmailNormalized: text("payer_email_normalized"),
+    displayLabel: text("display_label").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("household_payers_household_id_idx").on(table.householdId),
+    index("household_payers_email_norm_idx").on(table.payerEmailNormalized),
+    index("household_payers_name_norm_idx").on(table.payerNameNormalized),
+  ]
+);
+
+export const payments = pgTable(
+  "payments",
+  {
+    id: serial("id").primaryKey(),
+    householdId: integer("household_id")
+      .notNull()
+      .references(() => households.id, { onDelete: "restrict" }),
+    payerName: text("payer_name"),
+    datetime: timestamp("datetime", { withTimezone: true }).notNull(),
+    amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+    source: text("source").notNull(),
+    note: text("note"),
+    incomingPaymentId: integer("incoming_payment_id").references(
+      () => incomingPayments.id,
+      { onDelete: "set null" }
+    ),
+  },
+  (table) => [
+    index("payments_household_id_idx").on(table.householdId),
+    index("payments_incoming_payment_id_idx").on(table.incomingPaymentId),
+  ]
+);
 
 export const sessions = pgTable(
   "sessions",
@@ -265,6 +361,8 @@ export const availabilityOverrides = pgTable(
   ]
 );
 
+export type HouseholdRow = typeof households.$inferSelect;
+export type NewHouseholdRow = typeof households.$inferInsert;
 export type StudentRow = typeof students.$inferSelect;
 export type NewStudentRow = typeof students.$inferInsert;
 export type ClassRow = typeof classes.$inferSelect;
@@ -278,4 +376,6 @@ export type AvailabilityOverrideRow = typeof availabilityOverrides.$inferSelect;
 export type RatingRow = typeof ratings.$inferSelect;
 export type StandingRow = typeof standings.$inferSelect;
 export type PaymentRow = typeof payments.$inferSelect;
+export type IncomingPaymentRow = typeof incomingPayments.$inferSelect;
+export type HouseholdPayerRow = typeof householdPayers.$inferSelect;
 export type SessionRow = typeof sessions.$inferSelect;

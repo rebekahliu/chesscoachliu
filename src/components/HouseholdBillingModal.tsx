@@ -15,13 +15,13 @@ import {
 } from "@/lib/format";
 import {
   PAYMENT_SOURCES,
+  type HouseholdMonthlyBalanceDto,
   type PaymentDto,
   type PaymentSource,
-  type StudentMonthlyBalanceDto,
 } from "@/lib/types";
 
 interface Props {
-  studentRow: StudentMonthlyBalanceDto;
+  householdRow: HouseholdMonthlyBalanceDto;
   selectedMonth: string;
   currentMonth: string;
   dbReady: boolean;
@@ -51,8 +51,8 @@ function defaultDateTimeForMonth(
   return `${year}-${pad(month)}-${pad(lastDay)}T12:00`;
 }
 
-export default function StudentBillingModal({
-  studentRow,
+export default function HouseholdBillingModal({
+  householdRow,
   selectedMonth,
   currentMonth,
   dbReady,
@@ -62,9 +62,12 @@ export default function StudentBillingModal({
 }: Props) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [amount, setAmount] = useState(() =>
-    studentRow.status === "owes"
-      ? Math.abs(studentRow.endingBalance).toFixed(2)
+    householdRow.status === "owes"
+      ? Math.abs(householdRow.endingBalance).toFixed(2)
       : ""
+  );
+  const [payerName, setPayerName] = useState(() =>
+    householdRow.parentNames.length === 1 ? householdRow.parentNames[0] : ""
   );
   const [source, setSource] = useState<PaymentSource>("zelle");
   const [dateTime, setDateTime] = useState(() =>
@@ -76,7 +79,13 @@ export default function StudentBillingModal({
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Close on Escape
+  // Edit parents state
+  const [editingParents, setEditingParents] = useState(false);
+  const [parentInputs, setParentInputs] = useState<string[]>(() =>
+    householdRow.parentNames.length > 0 ? [...householdRow.parentNames] : [""]
+  );
+  const [savingParents, setSavingParents] = useState(false);
+
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") onClose();
@@ -85,11 +94,66 @@ export default function StudentBillingModal({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
 
+  function openEditParents() {
+    setError(null);
+    setSuccessMsg(null);
+    setParentInputs(
+      householdRow.parentNames.length > 0 ? [...householdRow.parentNames] : [""]
+    );
+    setEditingParents(true);
+  }
+
+  function updateParentInput(index: number, value: string) {
+    setParentInputs((prev) => prev.map((v, i) => (i === index ? value : v)));
+  }
+
+  function addParentInput() {
+    setParentInputs((prev) => [...prev, ""]);
+  }
+
+  function removeParentInput(index: number) {
+    setParentInputs((prev) =>
+      prev.length > 1 ? prev.filter((_, i) => i !== index) : prev
+    );
+  }
+
+  async function handleSaveParents(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSuccessMsg(null);
+    const cleaned = parentInputs.map((n) => n.trim()).filter(Boolean);
+    if (cleaned.length === 0) {
+      setError("Enter at least one parent name.");
+      return;
+    }
+    setSavingParents(true);
+    try {
+      const res = await fetch(`/api/households/${householdRow.householdId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ parentNames: cleaned }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to update parent names.");
+        return;
+      }
+      setEditingParents(false);
+      setSuccessMsg("Parent names updated.");
+      onDataChanged();
+    } catch {
+      setError("Network error while updating parent names.");
+    } finally {
+      setSavingParents(false);
+    }
+  }
+
   function startEditPayment(p: PaymentDto) {
     setError(null);
     setSuccessMsg(null);
     setEditingId(p.id);
     setAmount(p.amount.toFixed(2));
+    setPayerName(p.payerName ?? "");
     setSource(p.source);
     setDateTime(toLocalDateTimeInputValue(p.datetime));
     setNote(p.note ?? "");
@@ -99,9 +163,12 @@ export default function StudentBillingModal({
     setEditingId(null);
     setError(null);
     setNote("");
+    setPayerName(
+      householdRow.parentNames.length === 1 ? householdRow.parentNames[0] : ""
+    );
     setAmount(
-      studentRow.status === "owes"
-        ? Math.abs(studentRow.endingBalance).toFixed(2)
+      householdRow.status === "owes"
+        ? Math.abs(householdRow.endingBalance).toFixed(2)
         : ""
     );
     setSource("zelle");
@@ -122,7 +189,8 @@ export default function StudentBillingModal({
     setSaving(true);
     try {
       const payload = {
-        studentId: studentRow.studentId,
+        householdId: householdRow.householdId,
+        payerName: payerName.trim() || null,
         amount: parsedAmount,
         source,
         datetime: localDateTimeInputToIso(dateTime),
@@ -163,7 +231,7 @@ export default function StudentBillingModal({
 
   async function handleDelete(p: PaymentDto) {
     const confirmed = window.confirm(
-      `Delete ${formatCurrency(p.amount)} payment from ${studentRow.studentName}?`
+      `Delete ${formatCurrency(p.amount)} payment from ${p.payerName || householdRow.householdLabel}?`
     );
     if (!confirmed) return;
 
@@ -188,6 +256,7 @@ export default function StudentBillingModal({
   }
 
   const monthLabel = formatYearMonthLabel(selectedMonth);
+  const payerListId = `modal-payer-options-${householdRow.householdId}`;
 
   return (
     <div
@@ -203,8 +272,25 @@ export default function StudentBillingModal({
         <div className="modal-header">
           <div className="modal-header-stack">
             <h2 id="billing-modal-title" className="modal-title">
-              {studentRow.studentName}
+              {householdRow.householdLabel}
             </h2>
+            {householdRow.students.length > 0 && (
+              <div className="chips" style={{ marginTop: 2 }}>
+                {householdRow.students.map((st) => (
+                  <Link
+                    key={st.id}
+                    href={`/students/${st.id}`}
+                    className={`badge badge-compact ${
+                      st.isActive ? "badge-green" : "badge-neutral"
+                    }`}
+                    style={{ textDecoration: "none" }}
+                  >
+                    {st.name}
+                    {!st.isActive ? " (inactive)" : ""}
+                  </Link>
+                ))}
+              </div>
+            )}
             <div className="modal-header-actions">
               <div className="month-switcher" style={{ height: 32 }}>
                 <button
@@ -243,12 +329,16 @@ export default function StudentBillingModal({
                   ›
                 </button>
               </div>
-              <Link
-                href={`/students/${studentRow.studentId}`}
+              <button
+                type="button"
                 className="btn btn-secondary btn-sm"
+                disabled={!dbReady}
+                onClick={() =>
+                  editingParents ? setEditingParents(false) : openEditParents()
+                }
               >
-                Full Profile →
-              </Link>
+                {editingParents ? "Cancel Edit Parents" : "Edit Parents"}
+              </button>
             </div>
           </div>
 
@@ -264,7 +354,11 @@ export default function StudentBillingModal({
 
         <div className="modal-body">
           {error && (
-            <div className="banner banner-err" role="alert" style={{ marginBottom: 14 }}>
+            <div
+              className="banner banner-err"
+              role="alert"
+              style={{ marginBottom: 14 }}
+            >
               <span>{error}</span>
               <button
                 type="button"
@@ -277,7 +371,11 @@ export default function StudentBillingModal({
           )}
 
           {successMsg && (
-            <div className="banner banner-ok" role="status" style={{ marginBottom: 14 }}>
+            <div
+              className="banner banner-ok"
+              role="status"
+              style={{ marginBottom: 14 }}
+            >
               <span>{successMsg}</span>
               <button
                 type="button"
@@ -289,28 +387,102 @@ export default function StudentBillingModal({
             </div>
           )}
 
+          {editingParents && (
+            <div className="statement-section" style={{ marginBottom: 16 }}>
+              <div className="statement-section-header">
+                <h3 className="statement-section-title">Edit Parent Names</h3>
+              </div>
+              <form onSubmit={handleSaveParents} style={{ padding: 14 }}>
+                <div style={{ display: "grid", gap: 8 }}>
+                  {parentInputs.map((val, idx) => (
+                    <div
+                      key={idx}
+                      style={{ display: "flex", gap: 8, alignItems: "center" }}
+                    >
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder={`Parent ${idx + 1} full name`}
+                        aria-label={`Parent ${idx + 1} name`}
+                        maxLength={120}
+                        required={idx === 0}
+                        value={val}
+                        onChange={(e) => updateParentInput(idx, e.target.value)}
+                      />
+                      {parentInputs.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          aria-label={`Remove parent ${idx + 1}`}
+                          onClick={() => removeParentInput(idx)}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    marginTop: 12,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={parentInputs.length >= 10}
+                    onClick={addParentInput}
+                  >
+                    + Add Parent
+                  </button>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setEditingParents(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="btn btn-primary btn-sm"
+                      disabled={!dbReady || savingParents}
+                    >
+                      {savingParents ? "Saving…" : "Save Parents"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          )}
+
           <div className="balance-equation-grid">
             <div className="balance-eq-card">
               <div className="balance-eq-label">Prior Carryover</div>
               <div
                 className={`balance-eq-value ${
-                  studentRow.priorBalance < 0
+                  householdRow.priorBalance < 0
                     ? "balance-owes"
-                    : studentRow.priorBalance > 0
+                    : householdRow.priorBalance > 0
                       ? "balance-overpaid"
                       : "balance-settled"
                 }`}
               >
-                {studentRow.priorBalance > 0
-                  ? `+${formatCurrency(studentRow.priorBalance)}`
-                  : studentRow.priorBalance < 0
-                    ? `-${formatCurrency(Math.abs(studentRow.priorBalance))}`
+                {householdRow.priorBalance > 0
+                  ? `+${formatCurrency(householdRow.priorBalance)}`
+                  : householdRow.priorBalance < 0
+                    ? `-${formatCurrency(Math.abs(householdRow.priorBalance))}`
                     : formatCurrency(0)}
               </div>
               <div className="balance-eq-sub">
-                {studentRow.priorBalance > 0
+                {householdRow.priorBalance > 0
                   ? "Credit carried in"
-                  : studentRow.priorBalance < 0
+                  : householdRow.priorBalance < 0
                     ? "Unpaid carried in"
                     : "No prior balance"}
               </div>
@@ -319,26 +491,26 @@ export default function StudentBillingModal({
             <div className="balance-eq-card">
               <div className="balance-eq-label">Month Charges</div>
               <div className="balance-eq-value">
-                {studentRow.monthCharged > 0
-                  ? `-${formatCurrency(studentRow.monthCharged)}`
+                {householdRow.monthCharged > 0
+                  ? `-${formatCurrency(householdRow.monthCharged)}`
                   : formatCurrency(0)}
               </div>
               <div className="balance-eq-sub tabular">
-                {studentRow.monthSessionCount} class
-                {studentRow.monthSessionCount === 1 ? "" : "es"} taken
+                {householdRow.monthSessionCount} class
+                {householdRow.monthSessionCount === 1 ? "" : "es"} taken
               </div>
             </div>
 
             <div className="balance-eq-card">
               <div className="balance-eq-label">Month Paid</div>
               <div className="balance-eq-value balance-overpaid">
-                {studentRow.monthPaid > 0
-                  ? `+${formatCurrency(studentRow.monthPaid)}`
+                {householdRow.monthPaid > 0
+                  ? `+${formatCurrency(householdRow.monthPaid)}`
                   : formatCurrency(0)}
               </div>
               <div className="balance-eq-sub tabular">
-                {studentRow.payments.length} payment
-                {studentRow.payments.length === 1 ? "" : "s"}
+                {householdRow.payments.length} payment
+                {householdRow.payments.length === 1 ? "" : "s"}
               </div>
             </div>
 
@@ -346,23 +518,23 @@ export default function StudentBillingModal({
               <div className="balance-eq-label">End of Month</div>
               <div
                 className={`balance-eq-value ${
-                  studentRow.status === "owes"
+                  householdRow.status === "owes"
                     ? "balance-owes"
-                    : studentRow.status === "overpaid"
+                    : householdRow.status === "overpaid"
                       ? "balance-overpaid"
                       : "balance-settled"
                 }`}
               >
-                {studentRow.status === "owes"
-                  ? formatCurrency(Math.abs(studentRow.endingBalance))
-                  : studentRow.status === "overpaid"
-                    ? formatCurrency(studentRow.endingBalance)
+                {householdRow.status === "owes"
+                  ? formatCurrency(Math.abs(householdRow.endingBalance))
+                  : householdRow.status === "overpaid"
+                    ? formatCurrency(householdRow.endingBalance)
                     : "$0.00"}
               </div>
               <div className="balance-eq-sub">
-                {studentRow.status === "owes"
+                {householdRow.status === "owes"
                   ? "Owes"
-                  : studentRow.status === "overpaid"
+                  : householdRow.status === "overpaid"
                     ? "Overpaid (credit)"
                     : "Settled"}
               </div>
@@ -376,13 +548,19 @@ export default function StudentBillingModal({
                 Classes Taken in {monthLabel}
               </h3>
               <span className="card-subtitle tabular">
-                {studentRow.sessions.length} session
-                {studentRow.sessions.length === 1 ? "" : "s"}
+                {householdRow.sessions.length} attendance
+                {householdRow.sessions.length === 1 ? "" : "s"}
               </span>
             </div>
-            {studentRow.sessions.length === 0 ? (
-              <div style={{ padding: "18px 16px", fontSize: "0.86rem", color: "var(--ink-muted)" }}>
-                No classes recorded for {studentRow.studentName} in {monthLabel}.
+            {householdRow.sessions.length === 0 ? (
+              <div
+                style={{
+                  padding: "18px 16px",
+                  fontSize: "0.86rem",
+                  color: "var(--ink-muted)",
+                }}
+              >
+                No classes recorded for this household in {monthLabel}.
               </div>
             ) : (
               <div className="table-wrap">
@@ -390,15 +568,24 @@ export default function StudentBillingModal({
                   <thead>
                     <tr>
                       <th>Date / Time</th>
+                      <th>Student</th>
                       <th>Class</th>
                       <th>Group Size</th>
                       <th className="text-right">Rate</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {studentRow.sessions.map((s) => (
-                      <tr key={s.sessionId}>
+                    {householdRow.sessions.map((s) => (
+                      <tr key={`${s.sessionId}-${s.studentId}`}>
                         <td className="tabular">{formatDateTime(s.datetime)}</td>
+                        <td>
+                          <Link
+                            href={`/students/${s.studentId}`}
+                            className="student-link"
+                          >
+                            {s.studentName}
+                          </Link>
+                        </td>
                         <td>
                           <strong>{s.className ?? "Deleted class"}</strong>
                           {s.effectiveDuration && (
@@ -431,9 +618,9 @@ export default function StudentBillingModal({
                   </tbody>
                   <tfoot>
                     <tr>
-                      <td colSpan={3}>Total Charges</td>
+                      <td colSpan={4}>Total Charges</td>
                       <td className="text-right tabular">
-                        {formatCurrency(studentRow.monthCharged)}
+                        {formatCurrency(householdRow.monthCharged)}
                       </td>
                     </tr>
                   </tfoot>
@@ -449,13 +636,19 @@ export default function StudentBillingModal({
                 Payments Made in {monthLabel}
               </h3>
               <span className="card-subtitle tabular">
-                {studentRow.payments.length} payment
-                {studentRow.payments.length === 1 ? "" : "s"}
+                {householdRow.payments.length} payment
+                {householdRow.payments.length === 1 ? "" : "s"}
               </span>
             </div>
-            {studentRow.payments.length === 0 ? (
-              <div style={{ padding: "18px 16px", fontSize: "0.86rem", color: "var(--ink-muted)" }}>
-                No payments recorded for {studentRow.studentName} in {monthLabel}.
+            {householdRow.payments.length === 0 ? (
+              <div
+                style={{
+                  padding: "18px 16px",
+                  fontSize: "0.86rem",
+                  color: "var(--ink-muted)",
+                }}
+              >
+                No payments recorded for this household in {monthLabel}.
               </div>
             ) : (
               <div className="table-wrap">
@@ -463,6 +656,7 @@ export default function StudentBillingModal({
                   <thead>
                     <tr>
                       <th>Date / Time</th>
+                      <th>Paid By</th>
                       <th>Source</th>
                       <th>Note</th>
                       <th className="text-right">Amount</th>
@@ -470,9 +664,10 @@ export default function StudentBillingModal({
                     </tr>
                   </thead>
                   <tbody>
-                    {studentRow.payments.map((p) => (
+                    {householdRow.payments.map((p) => (
                       <tr key={p.id}>
                         <td className="tabular">{formatDateTime(p.datetime)}</td>
+                        <td>{p.payerName || "—"}</td>
                         <td>
                           <span
                             className={`badge ${
@@ -503,11 +698,13 @@ export default function StudentBillingModal({
                             </button>
                             <button
                               type="button"
-                              className="btn btn-danger btn-sm"
+                              className="btn-icon-danger"
+                              aria-label="Delete payment"
+                              title="Delete payment"
                               disabled={deletingId === p.id}
                               onClick={() => handleDelete(p)}
                             >
-                              {deletingId === p.id ? "…" : "Delete"}
+                              {deletingId === p.id ? "…" : "×"}
                             </button>
                           </div>
                         </td>
@@ -516,9 +713,9 @@ export default function StudentBillingModal({
                   </tbody>
                   <tfoot>
                     <tr>
-                      <td colSpan={3}>Total Paid</td>
+                      <td colSpan={4}>Total Paid</td>
                       <td className="text-right tabular">
-                        {formatCurrency(studentRow.monthPaid)}
+                        {formatCurrency(householdRow.monthPaid)}
                       </td>
                       <td />
                     </tr>
@@ -533,7 +730,7 @@ export default function StudentBillingModal({
             <div className="statement-section-header">
               <h3 className="statement-section-title">
                 {editingId === null
-                  ? `Record Payment for ${studentRow.studentName}`
+                  ? `Record Payment for ${householdRow.householdLabel}`
                   : "Edit Payment"}
               </h3>
               {editingId !== null && (
@@ -584,6 +781,27 @@ export default function StudentBillingModal({
                 </div>
 
                 <div className="form-field">
+                  <label htmlFor="modal-pay-payer" className="form-label">
+                    Paid By (optional)
+                  </label>
+                  <input
+                    id="modal-pay-payer"
+                    type="text"
+                    maxLength={120}
+                    list={payerListId}
+                    className="input"
+                    placeholder={householdRow.parentNames[0] || "Parent name"}
+                    value={payerName}
+                    onChange={(e) => setPayerName(e.target.value)}
+                  />
+                  <datalist id={payerListId}>
+                    {householdRow.parentNames.map((pn) => (
+                      <option key={pn} value={pn} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div className="form-field">
                   <label htmlFor="modal-pay-dt" className="form-label">
                     Date &amp; Time *
                   </label>
@@ -597,7 +815,7 @@ export default function StudentBillingModal({
                   />
                 </div>
 
-                <div className="form-field">
+                <div className="form-field" style={{ gridColumn: "1 / -1" }}>
                   <label htmlFor="modal-pay-note" className="form-label">
                     Note (optional)
                   </label>
@@ -606,7 +824,7 @@ export default function StudentBillingModal({
                     type="text"
                     maxLength={240}
                     className="input"
-                    placeholder="e.g. Paid via Venmo/memo"
+                    placeholder="e.g. December tuition"
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
                   />

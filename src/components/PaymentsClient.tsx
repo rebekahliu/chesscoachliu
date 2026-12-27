@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import DbBanner from "@/components/DbBanner";
-import StudentBillingModal from "@/components/StudentBillingModal";
+import HouseholdBillingModal from "@/components/HouseholdBillingModal";
+import PendingPaymentsPanel from "@/components/PendingPaymentsPanel";
 import {
   formatShortYearMonthLabel,
   formatYearMonthLabel,
@@ -20,18 +21,27 @@ import {
   PAYMENT_SOURCES,
   type BalanceStatus,
   type DatabaseStatus,
+  type HouseholdMonthlyBalanceDto,
+  type HouseholdOptionDto,
+  type HouseholdPayerDto,
+  type IncomingPaymentDto,
   type PaymentDto,
   type PaymentsBookkeepingPayloadDto,
   type PaymentSource,
-  type StudentMonthlyBalanceDto,
+  type ResendConfigStatusDto,
+  type ResendSyncResultDto,
   type StudentOptionItem,
 } from "@/lib/types";
 
 interface Props {
   dbStatus: DatabaseStatus;
   bookkeeping: PaymentsBookkeepingPayloadDto;
+  households: HouseholdOptionDto[];
   students: StudentOptionItem[];
-  initialStudentId?: number | null;
+  initialHouseholdId?: number | null;
+  pendingIncomingPayments: IncomingPaymentDto[];
+  householdPayers: HouseholdPayerDto[];
+  resendConfig: ResendConfigStatusDto;
 }
 
 type StatusFilter = "active" | "owes" | "overpaid" | "settled" | "all";
@@ -71,18 +81,28 @@ function statusSortRank(status: BalanceStatus): number {
   return 2;
 }
 
+function formatHouseholdOptionLabel(h: HouseholdOptionDto): string {
+  if (h.students.length === 0) return h.label;
+  return `${h.label} — ${h.students.map((s) => s.name).join(", ")}`;
+}
+
 export default function PaymentsClient({
   dbStatus,
   bookkeeping,
+  households,
   students,
-  initialStudentId = null,
+  initialHouseholdId = null,
+  pendingIncomingPayments,
+  householdPayers,
+  resendConfig,
 }: Props) {
   const router = useRouter();
   const dbReady = dbStatus.status === "connected";
   const {
     selectedMonth,
     currentMonth,
-    studentRows,
+    householdRows,
+    unassignedStudentRows,
     kpis,
     monthPayments,
     monthlyEarnings,
@@ -96,24 +116,17 @@ export default function PaymentsClient({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
 
   // Modals
-  const [selectedStudentId, setSelectedStudentId] = useState<number | null>(
-    initialStudentId
+  const [selectedHouseholdId, setSelectedHouseholdId] = useState<number | null>(
+    initialHouseholdId
   );
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [editingPaymentId, setEditingPaymentId] = useState<number | null>(null);
-  const activeStudentOptions = useMemo(
-    () => students.filter((s) => s.isActive),
-    [students]
-  );
-  const inactiveStudentOptions = useMemo(
-    () => students.filter((s) => !s.isActive),
-    [students]
-  );
-  const defaultStudentOption = activeStudentOptions[0] ?? students[0];
 
-  const [payStudentId, setPayStudentId] = useState<string>(
-    defaultStudentOption ? String(defaultStudentOption.id) : ""
+  const defaultHouseholdOption = households[0];
+  const [payHouseholdId, setPayHouseholdId] = useState<string>(
+    defaultHouseholdOption ? String(defaultHouseholdOption.id) : ""
   );
+  const [payPayerName, setPayPayerName] = useState("");
   const [payAmount, setPayAmount] = useState("");
   const [paySource, setPaySource] = useState<PaymentSource>("zelle");
   const [payDateTime, setPayDateTime] = useState(() =>
@@ -127,9 +140,15 @@ export default function PaymentsClient({
   // Collapsed secondary sections
   const [historyOpen, setHistoryOpen] = useState(false);
   const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [payersOpen, setPayersOpen] = useState(false);
   const [ledgerSourceFilter, setLedgerSourceFilter] = useState("all");
+  const [syncingResend, setSyncingResend] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<{
+    kind: "ok" | "err";
+    text: string;
+  } | null>(null);
+  const [deletingPayerId, setDeletingPayerId] = useState<number | null>(null);
 
-  // Sync Escape key for Record Payment modal
   useEffect(() => {
     if (!payModalOpen) return;
     function onKeyDown(e: KeyboardEvent) {
@@ -139,13 +158,20 @@ export default function PaymentsClient({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [payModalOpen]);
 
-  const selectedStudentRow = useMemo(
+  const selectedHouseholdRow = useMemo(
     () =>
-      selectedStudentId === null
+      selectedHouseholdId === null
         ? null
-        : (studentRows.find((r) => r.studentId === selectedStudentId) ?? null),
-    [studentRows, selectedStudentId]
+        : (householdRows.find((r) => r.householdId === selectedHouseholdId) ??
+          null),
+    [householdRows, selectedHouseholdId]
   );
+
+  const selectedPayHousehold = useMemo(() => {
+    const id = Number(payHouseholdId);
+    if (!Number.isInteger(id) || id <= 0) return null;
+    return households.find((h) => h.id === id) ?? null;
+  }, [households, payHouseholdId]);
 
   const monthLabel = formatYearMonthLabel(selectedMonth);
   const selectedYear = selectedMonth.slice(0, 4);
@@ -155,8 +181,8 @@ export default function PaymentsClient({
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(nextMonth)) return;
     const params = new URLSearchParams();
     params.set("month", nextMonth);
-    if (selectedStudentId !== null) {
-      params.set("student", String(selectedStudentId));
+    if (selectedHouseholdId !== null) {
+      params.set("household", String(selectedHouseholdId));
     }
     router.push(`/payments?${params.toString()}`);
   }
@@ -177,24 +203,38 @@ export default function PaymentsClient({
 
   const allVisibleCount = useMemo(
     () =>
-      studentRows.filter((row) => row.isActive || row.hasActivityOrBalance)
-        .length,
-    [studentRows]
+      householdRows.filter(
+        (row) => row.hasActiveStudent || row.hasActivityOrBalance
+      ).length,
+    [householdRows]
   );
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = studentRows.filter((row) => {
+    const list = householdRows.filter((row) => {
       if (statusFilter === "active" && !row.hasActivityOrBalance) return false;
       if (statusFilter === "owes" && row.status !== "owes") return false;
       if (statusFilter === "overpaid" && row.status !== "overpaid") return false;
       if (statusFilter === "settled") {
         if (!row.hasActivityOrBalance || row.status !== "settled") return false;
       }
-      if (statusFilter === "all" && !row.isActive && !row.hasActivityOrBalance) {
+      if (
+        statusFilter === "all" &&
+        !row.hasActiveStudent &&
+        !row.hasActivityOrBalance
+      ) {
         return false;
       }
-      if (q && !row.studentName.toLowerCase().includes(q)) return false;
+      if (q) {
+        const labelMatch = row.householdLabel.toLowerCase().includes(q);
+        const parentMatch = row.parentNames.some((pn) =>
+          pn.toLowerCase().includes(q)
+        );
+        const studentMatch = row.students.some((st) =>
+          st.name.toLowerCase().includes(q)
+        );
+        if (!labelMatch && !parentMatch && !studentMatch) return false;
+      }
       return true;
     });
 
@@ -211,23 +251,38 @@ export default function PaymentsClient({
             const cmp = b.endingBalance - a.endingBalance;
             if (cmp !== 0) return cmp * dir;
           }
-          return a.studentName.localeCompare(b.studentName);
+          return a.householdLabel.localeCompare(b.householdLabel);
         }
         case "name":
-          return a.studentName.localeCompare(b.studentName) * dir;
+          return a.householdLabel.localeCompare(b.householdLabel) * dir;
         case "priorBalance":
-          return (a.priorBalance - b.priorBalance) * dir || a.studentName.localeCompare(b.studentName);
+          return (
+            (a.priorBalance - b.priorBalance) * dir ||
+            a.householdLabel.localeCompare(b.householdLabel)
+          );
         case "classes":
-          return (a.monthSessionCount - b.monthSessionCount) * dir || a.studentName.localeCompare(b.studentName);
+          return (
+            (a.monthSessionCount - b.monthSessionCount) * dir ||
+            a.householdLabel.localeCompare(b.householdLabel)
+          );
         case "charged":
-          return (a.monthCharged - b.monthCharged) * dir || a.studentName.localeCompare(b.studentName);
+          return (
+            (a.monthCharged - b.monthCharged) * dir ||
+            a.householdLabel.localeCompare(b.householdLabel)
+          );
         case "paid":
-          return (a.monthPaid - b.monthPaid) * dir || a.studentName.localeCompare(b.studentName);
+          return (
+            (a.monthPaid - b.monthPaid) * dir ||
+            a.householdLabel.localeCompare(b.householdLabel)
+          );
         case "endingBalance":
-          return (a.endingBalance - b.endingBalance) * dir || a.studentName.localeCompare(b.studentName);
+          return (
+            (a.endingBalance - b.endingBalance) * dir ||
+            a.householdLabel.localeCompare(b.householdLabel)
+          );
       }
     });
-  }, [studentRows, statusFilter, search, sortField, sortDir]);
+  }, [householdRows, statusFilter, search, sortField, sortDir]);
 
   const filteredTotals = useMemo(() => {
     let chargedCents = 0;
@@ -256,18 +311,27 @@ export default function PaymentsClient({
     return monthPayments.filter((p) => p.source === ledgerSourceFilter);
   }, [monthPayments, ledgerSourceFilter]);
 
-  function openNewPaymentModal(presetStudent?: StudentMonthlyBalanceDto) {
+  function openNewPaymentModal(presetHousehold?: HouseholdMonthlyBalanceDto) {
     setError(null);
     setEditingPaymentId(null);
-    if (presetStudent) {
-      setPayStudentId(String(presetStudent.studentId));
+    if (presetHousehold) {
+      setPayHouseholdId(String(presetHousehold.householdId));
+      setPayPayerName(
+        presetHousehold.parentNames.length === 1
+          ? presetHousehold.parentNames[0]
+          : ""
+      );
       setPayAmount(
-        presetStudent.status === "owes"
-          ? Math.abs(presetStudent.endingBalance).toFixed(2)
+        presetHousehold.status === "owes"
+          ? Math.abs(presetHousehold.endingBalance).toFixed(2)
           : ""
       );
     } else {
-      setPayStudentId(defaultStudentOption ? String(defaultStudentOption.id) : "");
+      const def = defaultHouseholdOption;
+      setPayHouseholdId(def ? String(def.id) : "");
+      setPayPayerName(
+        def && def.parentNames.length === 1 ? def.parentNames[0] : ""
+      );
       setPayAmount("");
     }
     setPaySource("zelle");
@@ -279,7 +343,8 @@ export default function PaymentsClient({
   function openEditPaymentModal(p: PaymentDto) {
     setError(null);
     setEditingPaymentId(p.id);
-    setPayStudentId(String(p.studentId));
+    setPayHouseholdId(String(p.householdId));
+    setPayPayerName(p.payerName ?? "");
     setPayAmount(p.amount.toFixed(2));
     setPaySource(p.source);
     setPayDateTime(toLocalDateTimeInputValue(p.datetime));
@@ -290,14 +355,15 @@ export default function PaymentsClient({
   async function handleSavePayment(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!payStudentId) {
-      setError("Please select a student.");
+    if (!payHouseholdId) {
+      setError("Please select a household.");
       return;
     }
     setSaving(true);
     try {
       const payload = {
-        studentId: Number(payStudentId),
+        householdId: Number(payHouseholdId),
+        payerName: payPayerName.trim() || null,
         amount: Number(payAmount),
         source: paySource,
         datetime: localDateTimeInputToIso(payDateTime),
@@ -329,7 +395,7 @@ export default function PaymentsClient({
 
   async function handleDeletePayment(p: PaymentDto) {
     const confirmed = window.confirm(
-      `Delete ${formatCurrency(p.amount)} payment from ${p.studentName}?`
+      `Delete ${formatCurrency(p.amount)} payment from ${p.payerName || p.householdLabel}?`
     );
     if (!confirmed) return;
 
@@ -350,14 +416,90 @@ export default function PaymentsClient({
     }
   }
 
+  async function handleSyncResend() {
+    setSyncingResend(true);
+    setSyncMessage(null);
+    setError(null);
+    try {
+      const res = await fetch("/api/incoming-payments/sync-resend", {
+        method: "POST",
+      });
+      const data = (await res.json().catch(() => ({}))) as
+        | (ResendSyncResultDto & { error?: string })
+        | { error?: string };
+      if (!res.ok) {
+        setSyncMessage({
+          kind: "err",
+          text: data.error ?? "Failed to sync emails from Resend.",
+        });
+        return;
+      }
+      const sync = data as ResendSyncResultDto;
+      if (sync.inserted > 0) {
+        setSyncMessage({
+          kind: "ok",
+          text: `Synced ${sync.inserted} new payment email${
+            sync.inserted === 1 ? "" : "s"
+          }${sync.duplicates > 0 ? ` (${sync.duplicates} already imported)` : ""}.`,
+        });
+      } else if (sync.matchedAddress === 0) {
+        setSyncMessage({
+          kind: "ok",
+          text: resendConfig.receivingAddress
+            ? `No emails found for ${resendConfig.receivingAddress} yet.`
+            : "No new payment emails found in Resend.",
+        });
+      } else {
+        setSyncMessage({
+          kind: "ok",
+          text: `All caught up — ${sync.duplicates} matching email${
+            sync.duplicates === 1 ? "" : "s"
+          } already imported.`,
+        });
+      }
+      router.refresh();
+    } catch {
+      setSyncMessage({
+        kind: "err",
+        text: "Network error while syncing emails from Resend.",
+      });
+    } finally {
+      setSyncingResend(false);
+    }
+  }
+
+  async function handleDeletePayerAlias(payer: HouseholdPayerDto) {
+    const confirmed = window.confirm(
+      `Remove remembered payer "${payer.displayLabel}" → ${payer.householdLabel}?`
+    );
+    if (!confirmed) return;
+    setDeletingPayerId(payer.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/household-payers/${payer.id}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to remove remembered payer.");
+        return;
+      }
+      router.refresh();
+    } catch {
+      setError("Network error while removing remembered payer.");
+    } finally {
+      setDeletingPayerId(null);
+    }
+  }
+
   return (
     <div className="section-stack">
       <div className="page-header" style={{ marginBottom: 0 }}>
         <div>
           <h1 className="page-title">Payments</h1>
           <p className="page-subtitle">
-            Monthly bookkeeping — click any student row to inspect classes and
-            payments.
+            Monthly household bookkeeping — click any household row to inspect
+            classes, parents, and payments.
           </p>
         </div>
 
@@ -398,10 +540,25 @@ export default function PaymentsClient({
               This Month
             </button>
           )}
+          {resendConfig.configured && pendingIncomingPayments.length === 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={!dbReady || syncingResend}
+              onClick={handleSyncResend}
+              title={
+                resendConfig.receivingAddress
+                  ? `Sync forwarded emails sent to ${resendConfig.receivingAddress}`
+                  : "Sync forwarded emails from Resend"
+              }
+            >
+              {syncingResend ? "Syncing…" : "Sync Emails"}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!dbReady || students.length === 0}
+            disabled={!dbReady || households.length === 0}
             onClick={() => openNewPaymentModal()}
           >
             + Record Payment
@@ -410,6 +567,19 @@ export default function PaymentsClient({
       </div>
 
       <DbBanner dbStatus={dbStatus} />
+
+      <PendingPaymentsPanel
+        items={pendingIncomingPayments}
+        households={households}
+        students={students}
+        resendConfig={resendConfig}
+        dbReady={dbReady}
+        syncing={syncingResend}
+        syncMessage={syncMessage}
+        onSync={handleSyncResend}
+        onDismissSyncMessage={() => setSyncMessage(null)}
+        onDataChanged={() => router.refresh()}
+      />
 
       {error && (
         <div className="banner banner-err" role="alert" style={{ marginBottom: 0 }}>
@@ -454,7 +624,10 @@ export default function PaymentsClient({
             {formatCurrency(kpis.totalOwed)}
           </div>
           <div className="kpi-meta tabular">
-            {kpis.owesCount} student{kpis.owesCount === 1 ? "" : "s"} owe
+            {kpis.owesCount} household{kpis.owesCount === 1 ? "" : "s"} owe
+            {kpis.unassignedOwedCount > 0
+              ? ` · ${kpis.unassignedOwedCount} unassigned`
+              : ""}
           </div>
         </div>
 
@@ -468,32 +641,32 @@ export default function PaymentsClient({
             {formatCurrency(kpis.totalOverpaid)}
           </div>
           <div className="kpi-meta tabular">
-            {kpis.overpaidCount} student{kpis.overpaidCount === 1 ? "" : "s"}{" "}
-            with credit
+            {kpis.overpaidCount} household
+            {kpis.overpaidCount === 1 ? "" : "s"} with credit
           </div>
         </div>
       </section>
 
-      {/* Primary Monthly Student Summary Card */}
+      {/* Primary Monthly Household Summary Card */}
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">{monthLabel} Student Summary</h2>
+            <h2 className="card-title">{monthLabel} Household Summary</h2>
             <p className="card-subtitle">
               Auto pricing (per hr): 1 → $80 · 2 → $45 · 3 → $40 · 4–5 → $35 ·
-              6+ → $30 per student, prorated by session duration. Balances roll
-              over month to month.
+              6+ → $30 per student, prorated by session duration. Sibling
+              charges and parent payments roll up into each household balance.
             </p>
           </div>
-          <div style={{ minWidth: 210 }}>
-            <label htmlFor="pay-student-search" className="sr-only">
-              Search student
+          <div style={{ minWidth: 230 }}>
+            <label htmlFor="pay-household-search" className="sr-only">
+              Search parent or student
             </label>
             <input
-              id="pay-student-search"
+              id="pay-household-search"
               type="search"
               className="input"
-              placeholder="Search student…"
+              placeholder="Search parent or student…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -514,7 +687,7 @@ export default function PaymentsClient({
           <div className="filter-pills" role="group" aria-label="Balance filter">
             {(
               [
-                ["active", "Active", kpis.activeStudentCount],
+                ["active", "Active", kpis.activeHouseholdCount],
                 ["owes", "Owes", kpis.owesCount],
                 ["overpaid", "Overpaid", kpis.overpaidCount],
                 ["settled", "Settled", kpis.settledActiveCount],
@@ -535,7 +708,7 @@ export default function PaymentsClient({
             ))}
           </div>
           <span className="card-subtitle tabular">
-            Showing {filteredRows.length} student
+            Showing {filteredRows.length} household
             {filteredRows.length === 1 ? "" : "s"}
           </span>
         </div>
@@ -543,17 +716,28 @@ export default function PaymentsClient({
         {filteredRows.length === 0 ? (
           <div className="empty-state">
             <div className="empty-state-title">
-              {statusFilter === "active" && !search.trim()
-                ? `No billing activity in ${monthLabel}`
-                : "No matching students"}
+              {households.length === 0
+                ? "No households created yet"
+                : statusFilter === "active" && !search.trim()
+                  ? `No household billing activity in ${monthLabel}`
+                  : "No matching households"}
             </div>
             <p className="empty-state-desc">
-              {statusFilter === "active" && !search.trim()
-                ? "No students have classes, payments, or carried-over balances for this month yet."
-                : "Try switching the filter or clearing your search."}
+              {households.length === 0
+                ? "Open any student profile to add parent names and create a household."
+                : statusFilter === "active" && !search.trim()
+                  ? "No households have classes, payments, or carried-over balances for this month yet."
+                  : "Try switching the filter or clearing your search."}
             </p>
-            <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
-              {statusFilter !== "all" && (
+            <div
+              style={{
+                display: "flex",
+                gap: 8,
+                justifyContent: "center",
+                flexWrap: "wrap",
+              }}
+            >
+              {statusFilter !== "all" && households.length > 0 && (
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -562,16 +746,16 @@ export default function PaymentsClient({
                     setSearch("");
                   }}
                 >
-                  Show all students
+                  Show all households
                 </button>
               )}
-              <Link href="/sessions" className="btn btn-secondary btn-sm">
-                Log a Session
+              <Link href="/" className="btn btn-secondary btn-sm">
+                Go to Students
               </Link>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                disabled={!dbReady || students.length === 0}
+                disabled={!dbReady || households.length === 0}
                 onClick={() => openNewPaymentModal()}
               >
                 + Record Payment
@@ -589,7 +773,7 @@ export default function PaymentsClient({
                       className="th-sort-btn"
                       onClick={() => handleSort("name")}
                     >
-                      Student{sortIndicator("name")}
+                      Household{sortIndicator("name")}
                     </button>
                   </th>
                   <th className="text-right">
@@ -643,21 +827,20 @@ export default function PaymentsClient({
               <tbody>
                 {filteredRows.map((row) => (
                   <tr
-                    key={row.studentId}
+                    key={row.householdId}
                     className="row-clickable"
-                    onClick={() => setSelectedStudentId(row.studentId)}
+                    onClick={() => setSelectedHouseholdId(row.householdId)}
                   >
                     <td>
                       <strong className="student-link">
-                        {row.studentName}
+                        {row.householdLabel}
                       </strong>
-                      {!row.isActive && (
-                        <span
-                          className="badge badge-neutral badge-compact"
-                          style={{ marginLeft: 6 }}
-                        >
-                          Inactive
+                      {row.students.length > 0 ? (
+                        <span className="sub-text">
+                          {row.students.map((st) => st.name).join(", ")}
                         </span>
+                      ) : (
+                        <span className="sub-text">No students linked</span>
                       )}
                     </td>
                     <td className="text-right tabular">
@@ -706,7 +889,7 @@ export default function PaymentsClient({
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
-                          onClick={() => setSelectedStudentId(row.studentId)}
+                          onClick={() => setSelectedHouseholdId(row.householdId)}
                         >
                           View
                         </button>
@@ -764,6 +947,90 @@ export default function PaymentsClient({
           </div>
         )}
       </section>
+
+      {/* Unassigned Students (Need Household) */}
+      {unassignedStudentRows.length > 0 && (
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">
+                Students Without a Household ({unassignedStudentRows.length})
+              </h2>
+              <p className="card-subtitle">
+                Assign each student to a household from their profile so their
+                session charges roll up to parents. Unpaid charges below are
+                already included in Total Owed.
+              </p>
+            </div>
+          </div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Student</th>
+                  <th className="text-right">Prior Unpaid</th>
+                  <th className="text-right">Classes ({monthLabel})</th>
+                  <th className="text-right">Month Charges</th>
+                  <th className="text-right">Total Unpaid</th>
+                  <th className="text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {unassignedStudentRows.map((u) => (
+                  <tr key={u.studentId}>
+                    <td>
+                      <Link
+                        href={`/students/${u.studentId}`}
+                        className="student-link"
+                      >
+                        <strong>{u.studentName}</strong>
+                      </Link>
+                      {!u.isActive && (
+                        <span
+                          className="badge badge-neutral badge-compact"
+                          style={{ marginLeft: 6 }}
+                        >
+                          Inactive
+                        </span>
+                      )}
+                    </td>
+                    <td className="text-right tabular">
+                      {u.priorCharged > 0
+                        ? formatCurrency(u.priorCharged)
+                        : "—"}
+                    </td>
+                    <td className="text-right tabular">
+                      {u.monthSessionCount > 0 ? u.monthSessionCount : "—"}
+                    </td>
+                    <td className="text-right tabular">
+                      {u.monthCharged > 0
+                        ? formatCurrency(u.monthCharged)
+                        : "—"}
+                    </td>
+                    <td className="text-right tabular">
+                      {u.totalUnpaid > 0 ? (
+                        <span className="badge badge-err">
+                          {formatCurrency(u.totalUnpaid)}
+                        </span>
+                      ) : (
+                        <span className="balance-settled">—</span>
+                      )}
+                    </td>
+                    <td className="text-right">
+                      <Link
+                        href={`/students/${u.studentId}`}
+                        className="btn btn-secondary btn-sm"
+                      >
+                        Assign Household →
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Collapsed Secondary Section: Earnings History (Monthly & Yearly) */}
       <section className="card">
@@ -1017,7 +1284,7 @@ export default function PaymentsClient({
                   <thead>
                     <tr>
                       <th>Date / Time</th>
-                      <th>Student</th>
+                      <th>Household</th>
                       <th>Source</th>
                       <th>Note</th>
                       <th className="text-right">Amount</th>
@@ -1037,11 +1304,17 @@ export default function PaymentsClient({
                               border: "none",
                               padding: 0,
                               cursor: "pointer",
+                              textAlign: "left",
                             }}
-                            onClick={() => setSelectedStudentId(p.studentId)}
+                            onClick={() => setSelectedHouseholdId(p.householdId)}
                           >
-                            {p.studentName}
+                            {p.householdLabel}
                           </button>
+                          {p.payerName && (
+                            <span className="sub-text">
+                              Paid by {p.payerName}
+                            </span>
+                          )}
                         </td>
                         <td>
                           <span
@@ -1073,11 +1346,13 @@ export default function PaymentsClient({
                             </button>
                             <button
                               type="button"
-                              className="btn btn-danger btn-sm"
+                              className="btn-icon-danger"
+                              aria-label="Delete payment"
+                              title="Delete payment"
                               disabled={deletingId === p.id}
                               onClick={() => handleDeletePayment(p)}
                             >
-                              {deletingId === p.id ? "…" : "Delete"}
+                              {deletingId === p.id ? "…" : "×"}
                             </button>
                           </div>
                         </td>
@@ -1091,15 +1366,132 @@ export default function PaymentsClient({
         )}
       </section>
 
-      {/* Student Monthly Statement Modal */}
-      {selectedStudentRow && (
-        <StudentBillingModal
-          key={`${selectedStudentRow.studentId}-${selectedMonth}`}
-          studentRow={selectedStudentRow}
+      {/* Collapsed Secondary Section: Remembered Payers */}
+      <section className="card">
+        <button
+          type="button"
+          className={`collapsible-header${
+            payersOpen ? " collapsible-header-open" : ""
+          }`}
+          aria-expanded={payersOpen}
+          onClick={() => setPayersOpen((prev) => !prev)}
+        >
+          <span className="collapsible-left">
+            <span
+              className={`collapsible-chevron${
+                payersOpen ? " collapsible-chevron-open" : ""
+              }`}
+              aria-hidden="true"
+            >
+              ▸
+            </span>
+            <span className="card-title">
+              Email Forwarding &amp; Remembered Payers
+            </span>
+          </span>
+          <span className="collapsible-meta tabular">
+            {householdPayers.length} saved payer
+            {householdPayers.length === 1 ? "" : "s"}
+          </span>
+        </button>
+
+        {payersOpen && (
+          <div className="collapsible-body">
+            {resendConfig.receivingAddress && (
+              <p
+                style={{
+                  fontSize: "0.86rem",
+                  color: "var(--ink-secondary)",
+                  marginBottom: 14,
+                }}
+              >
+                Forward PayPal or Zelle receipt emails to{" "}
+                <code>{resendConfig.receivingAddress}</code>. Future emails from
+                saved payers automatically pre-select the matching household for
+                1-click approval.
+              </p>
+            )}
+
+            {householdPayers.length === 0 ? (
+              <p
+                style={{
+                  fontSize: "0.88rem",
+                  color: "var(--ink-muted)",
+                  margin: 0,
+                }}
+              >
+                No remembered payers yet. Check &ldquo;Remember payer&rdquo; when
+                approving an incoming payment email to save a mapping.
+              </p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Payer</th>
+                      <th>Source</th>
+                      <th>Matched Household</th>
+                      <th className="text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {householdPayers.map((payer) => (
+                      <tr key={payer.id}>
+                        <td>
+                          <strong>{payer.displayLabel}</strong>
+                          {payer.payerEmailNormalized &&
+                            payer.payerEmailNormalized !==
+                              payer.displayLabel.toLowerCase() && (
+                              <span className="sub-text">
+                                {payer.payerEmailNormalized}
+                              </span>
+                            )}
+                        </td>
+                        <td>
+                          {payer.source ? (
+                            <span
+                              className={`badge ${
+                                payer.source === "paypal"
+                                  ? "badge-info"
+                                  : "badge-green"
+                              }`}
+                            >
+                              {SOURCE_LABELS[payer.source]}
+                            </span>
+                          ) : (
+                            <span className="badge badge-neutral">Any</span>
+                          )}
+                        </td>
+                        <td>{payer.householdLabel}</td>
+                        <td className="text-right">
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            disabled={!dbReady || deletingPayerId === payer.id}
+                            onClick={() => handleDeletePayerAlias(payer)}
+                          >
+                            {deletingPayerId === payer.id ? "…" : "Remove"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Household Monthly Statement Modal */}
+      {selectedHouseholdRow && (
+        <HouseholdBillingModal
+          key={`${selectedHouseholdRow.householdId}-${selectedMonth}`}
+          householdRow={selectedHouseholdRow}
           selectedMonth={selectedMonth}
           currentMonth={currentMonth}
           dbReady={dbReady}
-          onClose={() => setSelectedStudentId(null)}
+          onClose={() => setSelectedHouseholdId(null)}
           onNavigateMonth={navigateToMonth}
           onDataChanged={() => router.refresh()}
         />
@@ -1133,43 +1525,33 @@ export default function PaymentsClient({
               <form onSubmit={handleSavePayment}>
                 <div className="form-grid-2">
                   <div className="form-field form-field-full">
-                    <label htmlFor="pay-modal-student" className="form-label">
-                      Student *
+                    <label htmlFor="pay-modal-household" className="form-label">
+                      Household *
                     </label>
                     <select
-                      id="pay-modal-student"
+                      id="pay-modal-household"
                       className="select"
                       required
-                      value={payStudentId}
-                      onChange={(e) => setPayStudentId(e.target.value)}
+                      value={payHouseholdId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setPayHouseholdId(nextId);
+                        const hh = households.find(
+                          (h) => String(h.id) === nextId
+                        );
+                        setPayPayerName(
+                          hh && hh.parentNames.length === 1
+                            ? hh.parentNames[0]
+                            : ""
+                        );
+                      }}
                     >
-                      <option value="">Select a student…</option>
-                      {inactiveStudentOptions.length > 0 ? (
-                        <>
-                          {activeStudentOptions.length > 0 && (
-                            <optgroup label="Active Students">
-                              {activeStudentOptions.map((st) => (
-                                <option key={st.id} value={String(st.id)}>
-                                  {st.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                          <optgroup label="Inactive Students">
-                            {inactiveStudentOptions.map((st) => (
-                              <option key={st.id} value={String(st.id)}>
-                                {st.name}
-                              </option>
-                            ))}
-                          </optgroup>
-                        </>
-                      ) : (
-                        students.map((st) => (
-                          <option key={st.id} value={String(st.id)}>
-                            {st.name}
-                          </option>
-                        ))
-                      )}
+                      <option value="">Select a household…</option>
+                      {households.map((hh) => (
+                        <option key={hh.id} value={String(hh.id)}>
+                          {formatHouseholdOptionLabel(hh)}
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -1211,6 +1593,29 @@ export default function PaymentsClient({
                   </div>
 
                   <div className="form-field form-field-full">
+                    <label htmlFor="pay-modal-payer" className="form-label">
+                      Paid By (optional)
+                    </label>
+                    <input
+                      id="pay-modal-payer"
+                      type="text"
+                      maxLength={120}
+                      list="pay-modal-payer-options"
+                      className="input"
+                      placeholder={
+                        selectedPayHousehold?.parentNames[0] || "Parent name"
+                      }
+                      value={payPayerName}
+                      onChange={(e) => setPayPayerName(e.target.value)}
+                    />
+                    <datalist id="pay-modal-payer-options">
+                      {(selectedPayHousehold?.parentNames ?? []).map((pn) => (
+                        <option key={pn} value={pn} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div className="form-field form-field-full">
                     <label htmlFor="pay-modal-datetime" className="form-label">
                       Date &amp; Time *
                     </label>
@@ -1233,7 +1638,7 @@ export default function PaymentsClient({
                       type="text"
                       maxLength={240}
                       className="input"
-                      placeholder="e.g. December classes, sibling discount"
+                      placeholder="e.g. December classes, sibling lump sum"
                       value={payNote}
                       onChange={(e) => setPayNote(e.target.value)}
                     />

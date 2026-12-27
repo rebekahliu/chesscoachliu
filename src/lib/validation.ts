@@ -3,6 +3,7 @@ import {
   AVAILABILITY_OVERRIDE_KINDS,
   CLASS_LOCATIONS,
   ENROLLMENT_OVERRIDE_KINDS,
+  INCOMING_PAYMENT_SOURCES,
   PAYMENT_SOURCES,
   RATING_SOURCES,
   STUDENT_GENDERS,
@@ -85,6 +86,12 @@ export const studentInputSchema = z.object({
   birthday: isoDateString("Birthday"),
   grade: nullableTrimmedString(30, "Grade"),
   city: nullableTrimmedString(80, "City"),
+  householdId: z
+    .number({ error: "Household must be a number." })
+    .int("Household must be a whole number.")
+    .positive("Household must be positive.")
+    .nullable()
+    .optional(),
   classIds: uniquePositiveIntArray("Class ID").optional().default([]),
 });
 
@@ -104,6 +111,12 @@ export const studentPatchSchema = z
     birthday: isoDateString("Birthday"),
     grade: nullableTrimmedString(30, "Grade"),
     city: nullableTrimmedString(80, "City"),
+    householdId: z
+      .number({ error: "Household must be a number." })
+      .int("Household must be a whole number.")
+      .positive("Household must be positive.")
+      .nullable()
+      .optional(),
     classIds: uniquePositiveIntArray("Class ID").optional(),
   })
   .refine(
@@ -117,6 +130,7 @@ export const studentPatchSchema = z
       data.birthday !== undefined ||
       data.grade !== undefined ||
       data.city !== undefined ||
+      data.householdId !== undefined ||
       data.classIds !== undefined,
     { message: "Provide at least one field to update." }
   );
@@ -325,11 +339,52 @@ export const sessionPatchSchema = z
     { message: "Provide at least one field to update." }
   );
 
-export const paymentInputSchema = z.object({
+export const parentNamesSchema = z
+  .array(
+    z
+      .string({ error: "Parent name must be a string." })
+      .trim()
+      .min(1, "Parent name cannot be empty.")
+      .max(120, "Parent name must be 120 characters or fewer.")
+  )
+  .min(1, "Enter at least one parent name.")
+  .max(10, "A household can list at most 10 parent names.")
+  .transform((names) => {
+    const seen = new Set<string>();
+    const deduped: string[] = [];
+    for (const raw of names) {
+      const cleaned = raw.trim().replace(/\s+/g, " ");
+      const key = cleaned.toLowerCase();
+      if (cleaned && !seen.has(key)) {
+        seen.add(key);
+        deduped.push(cleaned);
+      }
+    }
+    return deduped;
+  })
+  .refine((names) => names.length >= 1, {
+    message: "Enter at least one parent name.",
+  });
+
+export const householdCreateSchema = z.object({
+  parentNames: parentNamesSchema,
   studentId: z
-    .number({ error: "Student is required." })
+    .number({ error: "Student must be a number." })
+    .int("Student must be a whole number.")
+    .positive("Student must be positive.")
+    .optional(),
+});
+
+export const householdPatchSchema = z.object({
+  parentNames: parentNamesSchema,
+});
+
+export const paymentInputSchema = z.object({
+  householdId: z
+    .number({ error: "Household is required." })
     .int()
-    .positive("Student is required."),
+    .positive("Household is required."),
+  payerName: nullableTrimmedString(120, "Paid by"),
   datetime: isoDateTimeString("Date and time"),
   amount: z
     .number({ error: "Amount must be a number." })
@@ -345,11 +400,12 @@ export const paymentInputSchema = z.object({
 
 export const paymentPatchSchema = z
   .object({
-    studentId: z
-      .number({ error: "Student must be a number." })
+    householdId: z
+      .number({ error: "Household must be a number." })
       .int()
-      .positive("Student must be positive.")
+      .positive("Household must be positive.")
       .optional(),
+    payerName: nullableTrimmedString(120, "Paid by"),
     datetime: isoDateTimeString("Date and time").optional(),
     amount: z
       .number({ error: "Amount must be a number." })
@@ -367,7 +423,8 @@ export const paymentPatchSchema = z
   })
   .refine(
     (data) =>
-      data.studentId !== undefined ||
+      data.householdId !== undefined ||
+      data.payerName !== undefined ||
       data.datetime !== undefined ||
       data.amount !== undefined ||
       data.source !== undefined ||
@@ -683,3 +740,37 @@ export const enrollmentOverridePatchSchema = z
       data.note !== undefined,
     { message: "Provide at least one field to update." }
   );
+
+export const approveIncomingPaymentSchema = z.object({
+  householdId: z
+    .number({ error: "Household is required." })
+    .int()
+    .positive("Household is required."),
+  payerName: nullableTrimmedString(120, "Paid by"),
+  source: z.enum(INCOMING_PAYMENT_SOURCES, {
+    error: "Source must be paypal or zelle.",
+  }),
+  amount: z
+    .number({ error: "Amount must be a number." })
+    .finite("Amount must be a valid number.")
+    .positive("Amount must be greater than 0.")
+    .max(1000000, "Amount seems too large.")
+    .transform((n) => Math.round(n * 100) / 100),
+  datetime: isoDateTimeString("Date and time"),
+  note: nullableTrimmedString(240, "Note"),
+  rememberPayer: z.boolean().optional().default(true),
+});
+
+export const resendWebhookEnvelopeSchema = z.object({
+  type: z.string(),
+  created_at: z.string().optional(),
+  data: z
+    .object({
+      email_id: z.string().min(1),
+      from: z.string().optional(),
+      to: z.array(z.string()).optional(),
+      subject: z.string().optional(),
+      created_at: z.string().optional(),
+    })
+    .passthrough(),
+});

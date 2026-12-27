@@ -1,13 +1,18 @@
 import { metric } from "@vercel/functions";
+import { eq } from "drizzle-orm";
 import { connection, NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { studentClasses, students } from "@/db/schema";
+import { households, studentClasses, students } from "@/db/schema";
 import {
   databaseErrorResponse,
   ensureDatabaseConfigured,
   readJsonBody,
 } from "@/lib/api-utils";
-import { getStudentsSummary, verifyExistingClassIds } from "@/lib/data";
+import {
+  getStudentsSummary,
+  resolveCanonicalCityFromDb,
+  verifyExistingClassIds,
+} from "@/lib/data";
 import { studentInputSchema } from "@/lib/validation";
 
 export async function GET() {
@@ -63,6 +68,21 @@ export async function POST(request: Request) {
       );
     }
 
+    if (parsed.data.householdId !== undefined && parsed.data.householdId !== null) {
+      const [hh] = await db
+        .select({ id: households.id })
+        .from(households)
+        .where(eq(households.id, parsed.data.householdId));
+      if (!hh) {
+        return NextResponse.json(
+          { error: "Selected household does not exist." },
+          { status: 400 }
+        );
+      }
+    }
+
+    const canonicalCity = await resolveCanonicalCityFromDb(parsed.data.city);
+
     const created = await db.transaction(async (tx) => {
       const [row] = await tx
         .insert(students)
@@ -70,12 +90,13 @@ export async function POST(request: Request) {
           name: parsed.data.name,
           gender: parsed.data.gender ?? null,
           isActive,
+          householdId: parsed.data.householdId ?? null,
           uscfId: parsed.data.uscfId ?? null,
           chessComId: parsed.data.chessComId ?? null,
           startDate: parsed.data.startDate ?? null,
           birthday: parsed.data.birthday ?? null,
           grade: parsed.data.grade ?? null,
-          city: parsed.data.city ?? null,
+          city: canonicalCity,
         })
         .returning();
 
@@ -113,6 +134,7 @@ export async function POST(request: Request) {
           birthday: created.birthday,
           grade: created.grade,
           city: created.city,
+          householdId: created.householdId ?? null,
           classIds: validClassIds,
           createdAt: created.createdAt.toISOString(),
         },

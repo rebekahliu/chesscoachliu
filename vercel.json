@@ -3,6 +3,9 @@
   "functions": {
     "src/app/api/schedules/sync-uscf/route.ts": {
       "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    },
+    "src/app/api/schedules/sync-payments/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
     }
   },
   "schedules": {
@@ -10,6 +13,11 @@
       "schedule": "0 6 * * *",
       "timezone": "America/Los_Angeles",
       "function": "api/schedules/sync-uscf"
+    },
+    "sync-resend-payments": {
+      "schedule": "0 7 * * *",
+      "timezone": "America/Los_Angeles",
+      "function": "api/schedules/sync-payments"
     }
   }
 }

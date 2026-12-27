@@ -4,6 +4,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import DbBanner from "@/components/DbBanner";
+import CityField, {
+  normalizeExistingCities,
+  resolveCanonicalCity,
+} from "@/components/CityField";
 import {
   getEnrollmentOverrideStatus,
   isDateInRange,
@@ -298,14 +302,10 @@ export default function StudentSummaryClient({
     () => initialStudents.filter((s) => s.isActive),
     [initialStudents]
   );
-  const existingCities = useMemo(() => {
-    const cities = new Set<string>();
-    for (const s of initialStudents) {
-      const c = s.city?.trim();
-      if (c) cities.add(c);
-    }
-    return [...cities].sort((a, b) => a.localeCompare(b));
-  }, [initialStudents]);
+  const existingCities = useMemo(
+    () => normalizeExistingCities(initialStudents.map((s) => s.city)),
+    [initialStudents]
+  );
   const inactiveStudents = useMemo(
     () => initialStudents.filter((s) => !s.isActive),
     [initialStudents]
@@ -568,7 +568,7 @@ export default function StudentSummaryClient({
       startDate: form.startDate || null,
       birthday: form.birthday || null,
       grade: form.grade.trim() || null,
-      city: form.city.trim() || null,
+      city: resolveCanonicalCity(form.city, existingCities),
       classIds: form.isActive ? form.classIds : [],
     };
 
@@ -2161,27 +2161,18 @@ export default function StudentSummaryClient({
                     <label htmlFor="s-city" className="form-label">
                       City
                     </label>
-                    <input
+                    <CityField
                       id="s-city"
-                      type="text"
-                      className="input"
-                      list="student-city-suggestions"
                       value={form.city}
-                      onChange={(e) =>
+                      onChange={(city) =>
                         setForm((prev) => ({
                           ...prev,
-                          city: e.target.value,
+                          city,
                         }))
                       }
+                      existingCities={existingCities}
                       placeholder="e.g. Cupertino"
                     />
-                    {existingCities.length > 0 && (
-                      <datalist id="student-city-suggestions">
-                        {existingCities.map((c) => (
-                          <option key={c} value={c} />
-                        ))}
-                      </datalist>
-                    )}
                   </div>
 
                   {form.isActive && (

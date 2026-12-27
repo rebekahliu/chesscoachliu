@@ -54,7 +54,7 @@ function monthsAgoDate(monthsAgo: number, day: number, hour = 12, minute = 0): D
 
 async function truncateAll(db: NodePgDatabase<typeof schema>) {
   await db.execute(
-    sql`TRUNCATE TABLE enrollment_overrides, schedule_overrides, availability_overrides, availability_rules, class_schedules, session_students, sessions, payments, standings, ratings, student_classes, students, classes RESTART IDENTITY CASCADE`
+    sql`TRUNCATE TABLE enrollment_overrides, schedule_overrides, availability_overrides, availability_rules, class_schedules, session_students, sessions, payments, household_payers, incoming_payments, standings, ratings, student_classes, students, households, classes RESTART IDENTITY CASCADE`
   );
 }
 
@@ -144,12 +144,26 @@ async function main() {
       ];
       await tx.insert(schema.classSchedules).values(scheduleRows);
 
+      const insertedHouseholds = await tx
+        .insert(schema.households)
+        .values([
+          { parentNames: ["Wei Chen", "Lin Chen"] },
+          { parentNames: ["Priya Patel"] },
+          { parentNames: ["Carlos Alvarez", "Maria Alvarez"] },
+          { parentNames: ["Minho Kim"] },
+          { parentNames: ["Sarah Bennett"] },
+        ])
+        .returning({ id: schema.households.id });
+
+      const [chenHh, patelHh, alvarezHh, kimHh, bennettHh] = insertedHouseholds;
+
       const insertedStudents = await tx
         .insert(schema.students)
         .values([
           {
             name: "Maya Chen",
             gender: "female",
+            householdId: chenHh.id,
             uscfId: "16842109",
             chessComId: "mayachen_chess",
             startDate: "2024-09-14",
@@ -160,6 +174,7 @@ async function main() {
           {
             name: "Ethan Patel",
             gender: "male",
+            householdId: patelHh.id,
             uscfId: "17205388",
             chessComId: "ethanpatel2014",
             startDate: "2024-06-08",
@@ -170,6 +185,7 @@ async function main() {
           {
             name: "Sophia Alvarez",
             gender: "female",
+            householdId: alvarezHh.id,
             uscfId: "15983412",
             chessComId: "sophia_qgd",
             startDate: "2023-10-01",
@@ -180,6 +196,7 @@ async function main() {
           {
             name: "Lucas Kim",
             gender: "male",
+            householdId: kimHh.id,
             uscfId: "17590244",
             chessComId: "lucaskim_tactics",
             startDate: "2025-01-18",
@@ -188,8 +205,9 @@ async function main() {
             city: "Palo Alto",
           },
           {
-            name: "Chloe Brooks",
+            name: "Chloe Chen",
             gender: "female",
+            householdId: chenHh.id,
             uscfId: "18014763",
             chessComId: null,
             startDate: "2025-03-08",
@@ -200,6 +218,7 @@ async function main() {
           {
             name: "Noah Bennett",
             gender: "male",
+            householdId: bennettHh.id,
             uscfId: null,
             chessComId: "noahb_online",
             startDate: "2025-05-03",
@@ -363,58 +382,61 @@ async function main() {
       const paymentRows: Array<typeof schema.payments.$inferInsert> = [
         // Previous month
         {
-          studentId: maya.id,
+          householdId: chenHh.id,
+          payerName: "Wei Chen",
           datetime: previousMonthDate(5, 11, 0),
-          amount: "240.00",
+          amount: "400.00",
           source: "zelle",
-          note: "Monthly tuition",
+          note: "Maya and Chloe monthly tuition",
         },
         {
-          studentId: ethan.id,
+          householdId: patelHh.id,
+          payerName: "Priya Patel",
           datetime: previousMonthDate(10, 14, 30),
           amount: "320.00",
           source: "paypal",
         },
         {
-          studentId: sophia.id,
+          householdId: alvarezHh.id,
+          payerName: "Maria Alvarez",
           datetime: previousMonthDate(18, 9, 15),
           amount: "450.00",
           source: "zelle",
           note: "Includes private lesson credit",
         },
-        {
-          studentId: chloe.id,
-          datetime: previousMonthDate(22, 13, 0),
-          amount: "160.00",
-          source: "cash",
-        },
         // Current month
         {
-          studentId: maya.id,
+          householdId: chenHh.id,
+          payerName: "Lin Chen",
           datetime: currentMonthDate(2, 10, 45),
           amount: "240.00",
           source: "zelle",
+          note: "Maya and Chloe deposit",
         },
         {
-          studentId: ethan.id,
+          householdId: patelHh.id,
+          payerName: "Priya Patel",
           datetime: currentMonthDate(4, 18, 20),
           amount: "320.00",
           source: "paypal",
         },
         {
-          studentId: sophia.id,
+          householdId: alvarezHh.id,
+          payerName: "Carlos Alvarez",
           datetime: currentMonthDate(6, 12, 0),
           amount: "480.00",
           source: "paypal",
         },
         {
-          studentId: lucas.id,
+          householdId: kimHh.id,
+          payerName: "Minho Kim",
           datetime: currentMonthDate(9, 15, 10),
           amount: "280.00",
           source: "cash",
         },
         {
-          studentId: noah.id,
+          householdId: bennettHh.id,
+          payerName: "Sarah Bennett",
           datetime: currentMonthDate(11, 16, 40),
           amount: "220.00",
           source: "zelle",
@@ -425,6 +447,7 @@ async function main() {
       return {
         classes: insertedClasses.length,
         class_schedules: scheduleRows.length,
+        households: insertedHouseholds.length,
         students: insertedStudents.length,
         student_classes: enrollmentRows.length,
         ratings: ratingRows.length,
