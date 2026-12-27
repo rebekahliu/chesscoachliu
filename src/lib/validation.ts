@@ -2,6 +2,8 @@ import { z } from "zod";
 import {
   AVAILABILITY_OVERRIDE_KINDS,
   CLASS_LOCATIONS,
+  ENROLLMENT_OVERRIDE_KINDS,
+  INCOMING_PAYMENT_SOURCES,
   PAYMENT_SOURCES,
   RATING_SOURCES,
   STUDENT_GENDERS,
@@ -373,6 +375,46 @@ export const paymentPatchSchema = z
     { message: "Provide at least one field to update." }
   );
 
+export const incomingPaymentAllocationSchema = z.object({
+  studentId: z
+    .number({ error: "Student is required." })
+    .int()
+    .positive("Student is required."),
+  amount: z
+    .number({ error: "Amount must be a number." })
+    .finite("Amount must be a valid number.")
+    .positive("Amount must be greater than 0.")
+    .max(1000000, "Amount seems too large.")
+    .transform((n) => Math.round(n * 100) / 100),
+  note: nullableTrimmedString(240, "Note"),
+});
+
+export const approveIncomingPaymentSchema = z.object({
+  source: z.enum(INCOMING_PAYMENT_SOURCES, {
+    error: "Source must be paypal or zelle.",
+  }),
+  datetime: isoDateTimeString("Date and time"),
+  rememberPayer: z.boolean().optional().default(true),
+  allocations: z
+    .array(incomingPaymentAllocationSchema)
+    .min(1, "Select at least one student.")
+    .max(10, "You can split across at most 10 students."),
+});
+
+export const resendWebhookEnvelopeSchema = z.object({
+  type: z.string(),
+  created_at: z.string().optional(),
+  data: z
+    .object({
+      email_id: z.string().min(1),
+      from: z.string().optional(),
+      to: z.array(z.string()).optional(),
+      subject: z.string().optional(),
+      created_at: z.string().optional(),
+    })
+    .passthrough(),
+});
+
 export function parsePositiveIntId(rawId: string): number | null {
   if (!/^\d+$/.test(rawId)) {
     return null;
@@ -511,6 +553,46 @@ export const scheduleOverridePatchSchema = z
     { message: "Provide at least one field to update." }
   );
 
+export const incomingPaymentAllocationSchema = z.object({
+  studentId: z
+    .number({ error: "Student is required." })
+    .int()
+    .positive("Student is required."),
+  amount: z
+    .number({ error: "Amount must be a number." })
+    .finite("Amount must be a valid number.")
+    .positive("Amount must be greater than 0.")
+    .max(1000000, "Amount seems too large.")
+    .transform((n) => Math.round(n * 100) / 100),
+  note: nullableTrimmedString(240, "Note"),
+});
+
+export const approveIncomingPaymentSchema = z.object({
+  source: z.enum(INCOMING_PAYMENT_SOURCES, {
+    error: "Source must be paypal or zelle.",
+  }),
+  datetime: isoDateTimeString("Date and time"),
+  rememberPayer: z.boolean().optional().default(true),
+  allocations: z
+    .array(incomingPaymentAllocationSchema)
+    .min(1, "Select at least one student.")
+    .max(10, "You can split across at most 10 students."),
+});
+
+export const resendWebhookEnvelopeSchema = z.object({
+  type: z.string(),
+  created_at: z.string().optional(),
+  data: z
+    .object({
+      email_id: z.string().min(1),
+      from: z.string().optional(),
+      to: z.array(z.string()).optional(),
+      subject: z.string().optional(),
+      created_at: z.string().optional(),
+    })
+    .passthrough(),
+});
+
 export const availabilityRuleInputSchema = z
   .object({
     dayOfWeek: z
@@ -572,4 +654,152 @@ export const cancelDayUndoSchema = z.object({
   replacedReschedules: z.array(scheduleOverrideUndoRowSchema).default([]),
   deletedIrregulars: z.array(scheduleOverrideUndoRowSchema).default([]),
   createdAvailabilityOverrideId: z.number().int().positive().nullable().optional(),
+});
+
+const enrollmentOverrideSwitchSchema = z
+  .object({
+    kind: z.literal("switch"),
+    studentId: z
+      .number({ error: "Student is required." })
+      .int()
+      .positive("Student is required."),
+    classId: z
+      .number({ error: "Target class is required." })
+      .int()
+      .positive("Target class is required."),
+    replacesClassId: z
+      .number({ error: "Original class is required." })
+      .int()
+      .positive("Original class is required."),
+    startDate: requiredIsoDateSchema("Start date"),
+    endDate: requiredIsoDateSchema("End date"),
+    note: nullableTrimmedString(300, "Note"),
+  })
+  .refine((data) => data.classId !== data.replacesClassId, {
+    message: "Target class must be different from the class being replaced.",
+  })
+  .refine((data) => data.startDate <= data.endDate, {
+    message: "End date must be on or after start date.",
+  });
+
+const enrollmentOverrideAddSchema = z
+  .object({
+    kind: z.literal("add"),
+    studentId: z
+      .number({ error: "Student is required." })
+      .int()
+      .positive("Student is required."),
+    classId: z
+      .number({ error: "Class is required." })
+      .int()
+      .positive("Class is required."),
+    replacesClassId: z
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .optional()
+      .transform(() => null),
+    startDate: requiredIsoDateSchema("Start date"),
+    endDate: requiredIsoDateSchema("End date"),
+    note: nullableTrimmedString(300, "Note"),
+  })
+  .refine((data) => data.startDate <= data.endDate, {
+    message: "End date must be on or after start date.",
+  });
+
+const enrollmentOverridePauseSchema = z
+  .object({
+    kind: z.literal("pause"),
+    studentId: z
+      .number({ error: "Student is required." })
+      .int()
+      .positive("Student is required."),
+    replacesClassId: z
+      .number({ error: "Class to pause is required." })
+      .int()
+      .positive("Class to pause is required."),
+    classId: z
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .optional()
+      .transform(() => null),
+    startDate: requiredIsoDateSchema("Start date"),
+    endDate: requiredIsoDateSchema("End date"),
+    note: nullableTrimmedString(300, "Note"),
+  })
+  .refine((data) => data.startDate <= data.endDate, {
+    message: "End date must be on or after start date.",
+  });
+
+export const enrollmentOverrideCreateSchema = z.discriminatedUnion("kind", [
+  enrollmentOverrideSwitchSchema,
+  enrollmentOverrideAddSchema,
+  enrollmentOverridePauseSchema,
+]);
+
+export const enrollmentOverridePatchSchema = z
+  .object({
+    kind: z
+      .enum(ENROLLMENT_OVERRIDE_KINDS, {
+        error: "Kind must be switch, add, or pause.",
+      })
+      .optional(),
+    classId: z.number().int().positive().nullable().optional(),
+    replacesClassId: z.number().int().positive().nullable().optional(),
+    startDate: requiredIsoDateSchema("Start date").optional(),
+    endDate: requiredIsoDateSchema("End date").optional(),
+    note: nullableTrimmedString(300, "Note"),
+  })
+  .refine(
+    (data) =>
+      data.kind !== undefined ||
+      data.classId !== undefined ||
+      data.replacesClassId !== undefined ||
+      data.startDate !== undefined ||
+      data.endDate !== undefined ||
+      data.note !== undefined,
+    { message: "Provide at least one field to update." }
+  );
+
+export const incomingPaymentAllocationSchema = z.object({
+  studentId: z
+    .number({ error: "Student is required." })
+    .int()
+    .positive("Student is required."),
+  amount: z
+    .number({ error: "Amount must be a number." })
+    .finite("Amount must be a valid number.")
+    .positive("Amount must be greater than 0.")
+    .max(1000000, "Amount seems too large.")
+    .transform((n) => Math.round(n * 100) / 100),
+  note: nullableTrimmedString(240, "Note"),
+});
+
+export const approveIncomingPaymentSchema = z.object({
+  source: z.enum(INCOMING_PAYMENT_SOURCES, {
+    error: "Source must be paypal or zelle.",
+  }),
+  datetime: isoDateTimeString("Date and time"),
+  rememberPayer: z.boolean().optional().default(true),
+  allocations: z
+    .array(incomingPaymentAllocationSchema)
+    .min(1, "Select at least one student.")
+    .max(10, "You can split across at most 10 students."),
+});
+
+export const resendWebhookEnvelopeSchema = z.object({
+  type: z.string(),
+  created_at: z.string().optional(),
+  data: z
+    .object({
+      email_id: z.string().min(1),
+      from: z.string().optional(),
+      to: z.array(z.string()).optional(),
+      subject: z.string().optional(),
+      created_at: z.string().optional(),
+    })
+    .passthrough(),
 });

@@ -35,7 +35,6 @@ import {
   type ClassDto,
   type ClassLocation,
   type DatabaseStatus,
-  type RefItem,
   type TimeIntervalDto,
   type WeekCalendarDto,
 } from "@/lib/types";
@@ -510,46 +509,10 @@ export default function CalendarClient({
     await loadWeek(calendar.weekStart, false);
   }, [calendar.weekStart, loadWeek]);
 
-  // Memoized student lookups for scheduled / logged counts and modal roster
-  const { studentsByClassId, studentById } = useMemo(() => {
-    const byClass = new Map<number, RefItem[]>();
-    const byId = new Map<number, RefItem>();
-    for (const s of students) {
-      const ref: RefItem = { id: s.id, name: s.name };
-      byId.set(s.id, ref);
-      if (!s.isActive) continue;
-      for (const cid of s.classIds) {
-        const list = byClass.get(cid);
-        if (list) list.push(ref);
-        else byClass.set(cid, [ref]);
-      }
-    }
-    for (const list of byClass.values()) {
-      list.sort((a, b) => a.name.localeCompare(b.name));
-    }
-    return { studentsByClassId: byClass, studentById: byId };
-  }, [students]);
-
+  // Date-resolved scheduled students for a calendar event
   const getScheduledStudents = useCallback(
-    (ev: CalendarEventDto): RefItem[] => {
-      const map = new Map<number, RefItem>();
-      if (ev.classId !== null) {
-        for (const st of studentsByClassId.get(ev.classId) ?? []) {
-          map.set(st.id, st);
-        }
-      }
-      if (ev.studentId !== null) {
-        const st = studentById.get(ev.studentId) ?? {
-          id: ev.studentId,
-          name: ev.studentName ?? "Student",
-        };
-        map.set(st.id, st);
-      }
-      return Array.from(map.values()).sort((a, b) =>
-        a.name.localeCompare(b.name)
-      );
-    },
-    [studentsByClassId, studentById]
+    (ev: CalendarEventDto) => ev.scheduledStudents,
+    []
   );
 
   // Compute grid hours and positioned events
@@ -708,12 +671,8 @@ export default function CalendarClient({
       );
     } else {
       setLogDuration(snapToAllowedDuration(ev.duration));
-      if (ev.classId !== null) {
-        setLogStudentIds(
-          students
-            .filter((s) => s.classIds.includes(ev.classId!))
-            .map((s) => s.id)
-        );
+      if (ev.scheduledStudents.length > 0) {
+        setLogStudentIds(ev.scheduledStudents.map((s) => s.id));
       } else if (ev.studentId !== null) {
         setLogStudentIds([ev.studentId]);
       } else {
@@ -733,14 +692,12 @@ export default function CalendarClient({
 
   function selectEnrolledForLogEvent() {
     if (!logModalEvent) return;
-    if (logModalEvent.classId !== null) {
-      setLogStudentIds(
-        students
-          .filter((s) => s.classIds.includes(logModalEvent.classId!))
-          .map((s) => s.id)
-      );
+    if (logModalEvent.scheduledStudents.length > 0) {
+      setLogStudentIds(logModalEvent.scheduledStudents.map((s) => s.id));
     } else if (logModalEvent.studentId !== null) {
       setLogStudentIds([logModalEvent.studentId]);
+    } else {
+      setLogStudentIds([]);
     }
   }
 
@@ -864,15 +821,11 @@ export default function CalendarClient({
 
   const orderedLogStudents = useMemo(() => {
     if (!logModalEvent) return [];
-    const linkedSet = new Set<number>();
-    for (const s of students) {
-      if (
-        (logModalEvent.classId !== null &&
-          s.classIds.includes(logModalEvent.classId)) ||
-        (logModalEvent.studentId !== null && s.id === logModalEvent.studentId)
-      ) {
-        linkedSet.add(s.id);
-      }
+    const linkedSet = new Set<number>(
+      logModalEvent.scheduledStudents.map((s) => s.id)
+    );
+    if (logModalEvent.studentId !== null) {
+      linkedSet.add(logModalEvent.studentId);
     }
     return students
       .filter((s) => s.isActive || logStudentIds.includes(s.id))
@@ -3538,15 +3491,30 @@ export default function CalendarClient({
                     </div>
                     {selectedScheduledStudents.length > 0 ? (
                       <div className="chips" style={{ marginTop: 6 }}>
-                        {selectedScheduledStudents.map((st) => (
-                          <Link
-                            key={st.id}
-                            href={`/students/${st.id}`}
-                            className="badge badge-info cal-student-link"
-                          >
-                            {st.name}
-                          </Link>
-                        ))}
+                        {selectedScheduledStudents.map((st) => {
+                          const isTemp =
+                            st.enrollmentSource === "temp_add" ||
+                            st.enrollmentSource === "temp_switch";
+                          const suffix =
+                            st.enrollmentSource === "temp_switch" &&
+                            st.replacedClassName
+                              ? ` · from ${st.replacedClassName}`
+                              : isTemp
+                                ? " · temp"
+                                : "";
+                          return (
+                            <Link
+                              key={st.id}
+                              href={`/students/${st.id}`}
+                              className={`badge ${
+                                isTemp ? "badge-brass" : "badge-info"
+                              } cal-student-link`}
+                            >
+                              {st.name}
+                              {suffix}
+                            </Link>
+                          );
+                        })}
                       </div>
                     ) : (
                       <span
@@ -3555,6 +3523,29 @@ export default function CalendarClient({
                       >
                         No students scheduled for this class yet.
                       </span>
+                    )}
+                    {selectedEvent.awayStudents.length > 0 && (
+                      <>
+                        <div
+                          className="sub-text"
+                          style={{ marginTop: 8, fontSize: "0.78rem" }}
+                        >
+                          Temporarily away:
+                        </div>
+                        <div className="chips" style={{ marginTop: 4 }}>
+                          {selectedEvent.awayStudents.map((st) => (
+                            <Link
+                              key={`away-${st.id}-${st.overrideId}`}
+                              href={`/students/${st.id}`}
+                              className="badge badge-neutral cal-student-link"
+                            >
+                              {st.kind === "switch" && st.targetClassName
+                                ? `${st.name} → ${st.targetClassName}`
+                                : `${st.name} (paused)`}
+                            </Link>
+                          ))}
+                        </div>
+                      </>
                     )}
                   </div>
                 );

@@ -1,3 +1,4 @@
+import { resolveClassRosterOnDate } from "./enrollments";
 import { formatTime12h, minutesToHHMM, timeToMinutes } from "./format";
 import {
   addDaysToIsoDate,
@@ -11,13 +12,16 @@ import {
 import type {
   AvailabilityOverrideDto,
   AvailabilityRuleDto,
+  CalendarAwayStudentDto,
   CalendarDayDto,
   CalendarEventDto,
   CalendarGhostEventDto,
   CalendarLoggedSessionDto,
+  CalendarScheduledStudentDto,
   ClassDto,
   ClassLocation,
   ClassScheduleDto,
+  EnrollmentOverrideDto,
   ScheduleOverrideDto,
   TimeIntervalDto,
   WeekCalendarDto,
@@ -173,7 +177,9 @@ export interface ResolveWeekCalendarInput {
   todayDate: string;
   nowMinutesFromMidnight?: number;
   classes: ClassDto[];
-  students: { id: number; name: string }[];
+  students: { id: number; name: string; isActive?: boolean }[];
+  baseEnrollments?: { studentId: number; classId: number }[];
+  enrollmentOverrides?: EnrollmentOverrideDto[];
   scheduleOverrides: ScheduleOverrideDto[];
   availabilityRules: AvailabilityRuleDto[];
   availabilityOverrides: AvailabilityOverrideDto[];
@@ -207,9 +213,68 @@ export function resolveWeekCalendar(
   }
 
   const studentNameById = new Map<number, string>();
+  const activeStudents: { id: number; name: string }[] = [];
   for (const st of input.students) {
     studentNameById.set(st.id, st.name);
+    if (st.isActive !== false) {
+      activeStudents.push({ id: st.id, name: st.name });
+    }
   }
+
+  const baseClassIdsByStudent = new Map<number, number[]>();
+  for (const e of input.baseEnrollments ?? []) {
+    const list = baseClassIdsByStudent.get(e.studentId) ?? [];
+    list.push(e.classId);
+    baseClassIdsByStudent.set(e.studentId, list);
+  }
+
+  const overridesByStudent = new Map<number, EnrollmentOverrideDto[]>();
+  for (const ov of input.enrollmentOverrides ?? []) {
+    const list = overridesByStudent.get(ov.studentId) ?? [];
+    list.push(ov);
+    overridesByStudent.set(ov.studentId, list);
+  }
+
+  const resolveEventRoster = (
+    classId: number | null,
+    studentId: number | null,
+    studentName: string | null,
+    date: string
+  ): {
+    scheduledStudents: CalendarScheduledStudentDto[];
+    awayStudents: CalendarAwayStudentDto[];
+  } => {
+    const base =
+      classId !== null
+        ? resolveClassRosterOnDate(
+            classId,
+            date,
+            activeStudents,
+            baseClassIdsByStudent,
+            overridesByStudent
+          )
+        : { scheduledStudents: [], awayStudents: [] };
+
+    const scheduledStudents = [...base.scheduledStudents];
+    if (
+      studentId !== null &&
+      !scheduledStudents.some((st) => st.id === studentId)
+    ) {
+      scheduledStudents.push({
+        id: studentId,
+        name: studentName ?? studentNameById.get(studentId) ?? "Student",
+        enrollmentSource: "irregular",
+        overrideId: null,
+        replacedClassName: null,
+      });
+      scheduledStudents.sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    return {
+      scheduledStudents,
+      awayStudents: base.awayStudents,
+    };
+  };
 
   const overrideBySlotDate = new Map<string, ScheduleOverrideDto>();
   for (const ov of input.scheduleOverrides) {
@@ -251,6 +316,7 @@ export function resolveWeekCalendar(
         const override = overrideBySlotDate.get(`${slot.id}|${wd.date}`);
 
         if (!override) {
+          const roster = resolveEventRoster(cls.id, null, null, wd.date);
           events.push({
             key: `perm-${slot.id}-${wd.date}`,
             source: "permanent",
@@ -268,8 +334,10 @@ export function resolveWeekCalendar(
             studentId: null,
             studentName: null,
             location: cls.location,
-            enrolledCount: cls.enrolledCount,
+            enrolledCount: roster.scheduledStudents.length,
             capacity: cls.capacity,
+            scheduledStudents: roster.scheduledStudents,
+            awayStudents: roster.awayStudents,
             overrideId: null,
             seriesId: null,
             seriesCount: 1,
@@ -373,6 +441,17 @@ export function resolveWeekCalendar(
               ? formatIsoDateWithWeekday(ov.originalDate)
               : null;
 
+        const resolvedStudentName =
+          ov.studentId !== null
+            ? (studentNameById.get(ov.studentId) ?? null)
+            : null;
+        const roster = resolveEventRoster(
+          cls?.id ?? ov.classId,
+          ov.studentId,
+          resolvedStudentName,
+          wd.date
+        );
+
         events.push({
           key: `resched-${ov.id}`,
           source: "rescheduled",
@@ -388,13 +467,12 @@ export function resolveWeekCalendar(
           classType: cls?.type ?? null,
           classScheduleId: ov.classScheduleId,
           studentId: ov.studentId,
-          studentName:
-            ov.studentId !== null
-              ? (studentNameById.get(ov.studentId) ?? null)
-              : null,
+          studentName: resolvedStudentName,
           location,
-          enrolledCount: cls?.enrolledCount ?? null,
+          enrolledCount: cls ? roster.scheduledStudents.length : null,
           capacity: cls?.capacity ?? null,
+          scheduledStudents: roster.scheduledStudents,
+          awayStudents: roster.awayStudents,
           overrideId: ov.id,
           seriesId: ov.seriesId,
           seriesCount: sCount,
@@ -425,6 +503,13 @@ export function resolveWeekCalendar(
             : cls?.name ?? studentName ?? "Irregular Class";
         const title = ov.title?.trim() ? ov.title.trim() : defaultTitle;
 
+        const roster = resolveEventRoster(
+          cls?.id ?? ov.classId,
+          ov.studentId,
+          studentName,
+          wd.date
+        );
+
         events.push({
           key: `irreg-${ov.id}`,
           source: "irregular",
@@ -442,8 +527,10 @@ export function resolveWeekCalendar(
           studentId: ov.studentId,
           studentName,
           location,
-          enrolledCount: cls?.enrolledCount ?? null,
+          enrolledCount: cls ? roster.scheduledStudents.length : null,
           capacity: cls?.capacity ?? null,
+          scheduledStudents: roster.scheduledStudents,
+          awayStudents: roster.awayStudents,
           overrideId: ov.id,
           seriesId: ov.seriesId,
           seriesCount: sCount,

@@ -64,6 +64,83 @@ export const STANDING_TYPE_SUGGESTIONS = [
 export const PAYMENT_SOURCES = ["paypal", "zelle", "cash"] as const;
 export type PaymentSource = (typeof PAYMENT_SOURCES)[number];
 
+export const INCOMING_PAYMENT_SOURCES = ["paypal", "zelle"] as const;
+export type IncomingPaymentSource = (typeof INCOMING_PAYMENT_SOURCES)[number];
+
+export const INCOMING_PAYMENT_STATUSES = [
+  "pending",
+  "approved",
+  "ignored",
+] as const;
+export type IncomingPaymentStatus = (typeof INCOMING_PAYMENT_STATUSES)[number];
+
+export const INCOMING_PAYMENT_PARSE_STATUSES = [
+  "parsed",
+  "partial",
+  "outgoing_warning",
+] as const;
+export type IncomingPaymentParseStatus =
+  (typeof INCOMING_PAYMENT_PARSE_STATUSES)[number];
+
+export interface PossibleDuplicatePaymentDto {
+  paymentId: number;
+  studentId: number;
+  studentName: string;
+  amount: number;
+  source: PaymentSource;
+  datetime: string;
+}
+
+export interface IncomingPaymentDto {
+  id: number;
+  status: IncomingPaymentStatus;
+  emailMessageId: string;
+  transactionRef: string | null;
+  parsedSource: IncomingPaymentSource | null;
+  parseStatus: IncomingPaymentParseStatus;
+  amount: number | null;
+  paymentDatetime: string | null;
+  payerName: string | null;
+  payerEmail: string | null;
+  memo: string | null;
+  suggestedStudentId: number | null;
+  suggestedStudentIds: number[];
+  matchReason: string | null;
+  rawSubject: string | null;
+  rawFrom: string | null;
+  rawTo: string | null;
+  rawText: string | null;
+  emailReceivedAt: string;
+  reviewedAt: string | null;
+  createdAt: string;
+  possibleDuplicate: PossibleDuplicatePaymentDto | null;
+}
+
+export interface StudentPayerDto {
+  id: number;
+  studentId: number;
+  studentName: string;
+  source: IncomingPaymentSource | null;
+  payerNameNormalized: string | null;
+  payerEmailNormalized: string | null;
+  displayLabel: string;
+  createdAt: string;
+}
+
+export interface ResendConfigStatusDto {
+  configured: boolean;
+  receivingAddress: string | null;
+}
+
+export interface ResendSyncResultDto {
+  fetched: number;
+  matchedAddress: number;
+  inserted: number;
+  duplicates: number;
+  ignoredAddress: number;
+  errors: number;
+}
+
 export const WEEKDAYS = [
   { value: 0, short: "Sun", label: "Sunday" },
   { value: 1, short: "Mon", label: "Monday" },
@@ -87,6 +164,46 @@ export const AVAILABILITY_OVERRIDE_KINDS = [
 ] as const;
 export type AvailabilityOverrideKind =
   (typeof AVAILABILITY_OVERRIDE_KINDS)[number];
+
+export const ENROLLMENT_OVERRIDE_KINDS = ["switch", "add", "pause"] as const;
+export type EnrollmentOverrideKind = (typeof ENROLLMENT_OVERRIDE_KINDS)[number];
+
+export interface EnrollmentOverrideDto {
+  id: number;
+  studentId: number;
+  studentName?: string;
+  kind: EnrollmentOverrideKind;
+  classId: number | null;
+  className: string | null;
+  replacesClassId: number | null;
+  replacesClassName: string | null;
+  startDate: string;
+  endDate: string;
+  note: string | null;
+  createdAt: string;
+}
+
+export type CalendarScheduledEnrollmentSource =
+  | "regular"
+  | "temp_add"
+  | "temp_switch"
+  | "irregular";
+
+export interface CalendarScheduledStudentDto {
+  id: number;
+  name: string;
+  enrollmentSource: CalendarScheduledEnrollmentSource;
+  overrideId: number | null;
+  replacedClassName: string | null;
+}
+
+export interface CalendarAwayStudentDto {
+  id: number;
+  name: string;
+  kind: "switch" | "pause";
+  targetClassName: string | null;
+  overrideId: number;
+}
 
 export interface ClassScheduleDto {
   id: number;
@@ -174,6 +291,9 @@ export interface RatingSyncResultDto {
   unchanged: number;
   standingsInserted?: number;
   standingsUpdated?: number;
+  officialSupplementsFetched?: number;
+  standingsFetched?: number;
+  uscfApiCalls?: number;
   results: RatingSyncStudentResult[];
 }
 
@@ -320,6 +440,12 @@ export interface StudentSummaryDto {
   city: string | null;
   classIds: number[];
   classes: RefItem[];
+  baseClassIds: number[];
+  baseClasses: RefItem[];
+  tempClassIds: number[];
+  activeOverrideCount: number;
+  upcomingOverrideCount: number;
+  enrollmentOverrides: EnrollmentOverrideDto[];
   latestUscfRating: number | null;
   latestUscfCurrent: RatingSnapshotDto | null;
   latestUscfOfficial: RatingSnapshotDto | null;
@@ -349,6 +475,10 @@ export interface StudentDetailDto {
   city: string | null;
   classIds: number[];
   classes: ClassDto[];
+  baseClassIds: number[];
+  baseClasses: ClassDto[];
+  tempClassIds: number[];
+  enrollmentOverrides: EnrollmentOverrideDto[];
   allClasses: ClassDto[];
   ratings: RatingDto[];
   standings: StandingDto[];
@@ -456,6 +586,8 @@ export interface CalendarEventDto {
   location: ClassLocation;
   enrolledCount: number | null;
   capacity: number | null;
+  scheduledStudents: CalendarScheduledStudentDto[];
+  awayStudents: CalendarAwayStudentDto[];
   overrideId: number | null;
   seriesId: string | null;
   seriesCount: number;

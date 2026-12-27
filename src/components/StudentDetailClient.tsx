@@ -12,7 +12,12 @@ import {
   toYearMonthKey,
 } from "@/lib/billing";
 import {
+  getEnrollmentOverrideStatus,
+  isDateInRange,
+} from "@/lib/enrollments";
+import {
   computeAge,
+  formatClassSchedulesSummary,
   formatCompactRelativeAge,
   formatCurrency,
   formatDateOnly,
@@ -27,12 +32,17 @@ import {
   localDateTimeInputToIso,
   toLocalDateTimeInputValue,
 } from "@/lib/format";
-import { getCurrentPacificTime } from "@/lib/pacific-time";
+import {
+  addDaysToIsoDate,
+  getCurrentPacificTime,
+} from "@/lib/pacific-time";
 import {
   PAYMENT_SOURCES,
   RATING_SOURCES,
   STANDING_TYPE_SUGGESTIONS,
   STUDENT_GRADE_SUGGESTIONS,
+  type EnrollmentOverrideDto,
+  type EnrollmentOverrideKind,
   type PaymentSource,
   type RatingDto,
   type RatingSource,
@@ -94,8 +104,42 @@ export default function StudentDetailClient({
     birthday: student.birthday ?? "",
     grade: student.grade ?? "",
     city: student.city ?? "",
-    classIds: student.classIds,
+    classIds: student.baseClassIds,
   });
+
+  // Scheduled class change (enrollment override) modal state
+  const [overrideModalOpen, setOverrideModalOpen] = useState(false);
+  const [editingOverrideId, setEditingOverrideId] = useState<number | null>(
+    null
+  );
+  const [overrideKind, setOverrideKind] =
+    useState<EnrollmentOverrideKind>("switch");
+  const [overrideReplacesClassId, setOverrideReplacesClassId] = useState("");
+  const [overrideClassId, setOverrideClassId] = useState("");
+  const [overrideStartDate, setOverrideStartDate] = useState("");
+  const [overrideEndDate, setOverrideEndDate] = useState("");
+  const [overrideNote, setOverrideNote] = useState("");
+  const [overrideError, setOverrideError] = useState<string | null>(null);
+  const [savingOverride, setSavingOverride] = useState(false);
+  const [deletingOverrideId, setDeletingOverrideId] = useState<number | null>(
+    null
+  );
+  const [showPastOverrides, setShowPastOverrides] = useState(false);
+
+  // Direct add/remove regular class state
+  const [addClassModalOpen, setAddClassModalOpen] = useState(false);
+  const [addClassId, setAddClassId] = useState("");
+  const [addingClass, setAddingClass] = useState(false);
+  const [addClassError, setAddClassError] = useState<string | null>(null);
+  const [removingClassId, setRemovingClassId] = useState<number | null>(null);
+
+  const availableClassesToAdd = useMemo(
+    () =>
+      student.allClasses
+        .filter((c) => !student.baseClassIds.includes(c.id))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [student.allClasses, student.baseClassIds]
+  );
 
   // Rating form state
   const [ratingSource, setRatingSource] = useState<RatingSource>("USCF");
@@ -216,9 +260,310 @@ export default function StudentDetailClient({
       birthday: student.birthday ?? "",
       grade: student.grade ?? "",
       city: student.city ?? "",
-      classIds: [...student.classIds],
+      classIds: [...student.baseClassIds],
     });
     setEditingProfile(true);
+  }
+
+  function getNextMonthRange(baseDateIso: string): {
+    startDate: string;
+    endDate: string;
+  } {
+    const [yStr, mStr] = baseDateIso.split("-");
+    const year = Number(yStr);
+    const month = Number(mStr); // 1..12
+    const nextStart = new Date(Date.UTC(year, month, 1));
+    const nextEnd = new Date(Date.UTC(year, month + 1, 0));
+    const fmt = (d: Date) =>
+      `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(
+        d.getUTCDate()
+      ).padStart(2, "0")}`;
+    return { startDate: fmt(nextStart), endDate: fmt(nextEnd) };
+  }
+
+  function formatOverrideDateRange(startDate: string, endDate: string): string {
+    if (startDate === endDate) return formatDateOnly(startDate);
+    return `${formatDateOnly(startDate)} – ${formatDateOnly(endDate)}`;
+  }
+
+  function openCreateOverrideModal() {
+    setOverrideError(null);
+    setEditingOverrideId(null);
+    const defaultKind: EnrollmentOverrideKind =
+      student.baseClassIds.length > 0 && student.allClasses.length > 1
+        ? "switch"
+        : "add";
+    const defaultFrom =
+      student.baseClassIds[0] !== undefined
+        ? String(student.baseClassIds[0])
+        : student.allClasses[0]
+          ? String(student.allClasses[0].id)
+          : "";
+    const defaultToCandidate =
+      defaultKind === "switch"
+        ? student.allClasses.find((c) => String(c.id) !== defaultFrom)
+        : student.allClasses.find((c) => !student.baseClassIds.includes(c.id)) ??
+          student.allClasses[0];
+    const nextMonth = getNextMonthRange(todayIso);
+
+    setOverrideKind(defaultKind);
+    setOverrideReplacesClassId(defaultKind === "add" ? "" : defaultFrom);
+    setOverrideClassId(defaultToCandidate ? String(defaultToCandidate.id) : "");
+    setOverrideStartDate(nextMonth.startDate);
+    setOverrideEndDate(nextMonth.endDate);
+    setOverrideNote("");
+    setOverrideModalOpen(true);
+  }
+
+  function openEditOverrideModal(ov: EnrollmentOverrideDto) {
+    setOverrideError(null);
+    setEditingOverrideId(ov.id);
+    setOverrideKind(ov.kind);
+    setOverrideReplacesClassId(
+      ov.replacesClassId !== null ? String(ov.replacesClassId) : ""
+    );
+    setOverrideClassId(ov.classId !== null ? String(ov.classId) : "");
+    setOverrideStartDate(ov.startDate);
+    setOverrideEndDate(ov.endDate);
+    setOverrideNote(ov.note ?? "");
+    setOverrideModalOpen(true);
+  }
+
+  function handleOverrideKindChange(nextKind: EnrollmentOverrideKind) {
+    setOverrideError(null);
+    setOverrideKind(nextKind);
+    if (nextKind === "switch") {
+      const fromId =
+        overrideReplacesClassId ||
+        (student.baseClassIds[0] !== undefined
+          ? String(student.baseClassIds[0])
+          : student.allClasses[0]
+            ? String(student.allClasses[0].id)
+            : "");
+      setOverrideReplacesClassId(fromId);
+      if (!overrideClassId || overrideClassId === fromId) {
+        const alt = student.allClasses.find((c) => String(c.id) !== fromId);
+        setOverrideClassId(alt ? String(alt.id) : "");
+      }
+    } else if (nextKind === "add") {
+      if (!overrideClassId) {
+        const alt =
+          student.allClasses.find((c) => !student.baseClassIds.includes(c.id)) ??
+          student.allClasses[0];
+        setOverrideClassId(alt ? String(alt.id) : "");
+      }
+    } else if (nextKind === "pause") {
+      if (!overrideReplacesClassId) {
+        const base =
+          student.baseClassIds[0] !== undefined
+            ? String(student.baseClassIds[0])
+            : student.allClasses[0]
+              ? String(student.allClasses[0].id)
+              : "";
+        setOverrideReplacesClassId(base);
+      }
+    }
+  }
+
+  function applyOverridePreset(preset: "next_month" | "1_week" | "4_weeks") {
+    if (preset === "next_month") {
+      const range = getNextMonthRange(todayIso);
+      setOverrideStartDate(range.startDate);
+      setOverrideEndDate(range.endDate);
+      return;
+    }
+    const start = overrideStartDate || todayIso;
+    const days = preset === "1_week" ? 6 : 27;
+    setOverrideStartDate(start);
+    setOverrideEndDate(addDaysToIsoDate(start, days));
+  }
+
+  async function saveEnrollmentOverride(e: React.FormEvent) {
+    e.preventDefault();
+    setOverrideError(null);
+    if (!overrideStartDate || !overrideEndDate) {
+      setOverrideError("Select both a start date and an end date.");
+      return;
+    }
+    if (overrideStartDate > overrideEndDate) {
+      setOverrideError("End date must be on or after start date.");
+      return;
+    }
+
+    let payload: Record<string, unknown>;
+    if (overrideKind === "switch") {
+      if (!overrideReplacesClassId || !overrideClassId) {
+        setOverrideError("Select both the original class and the target class.");
+        return;
+      }
+      if (overrideReplacesClassId === overrideClassId) {
+        setOverrideError(
+          "Target class must be different from the class being replaced."
+        );
+        return;
+      }
+      payload = {
+        kind: "switch",
+        ...(editingOverrideId === null ? { studentId: student.id } : {}),
+        replacesClassId: Number(overrideReplacesClassId),
+        classId: Number(overrideClassId),
+        startDate: overrideStartDate,
+        endDate: overrideEndDate,
+        note: overrideNote.trim() || null,
+      };
+    } else if (overrideKind === "add") {
+      if (!overrideClassId) {
+        setOverrideError("Select a class to add temporarily.");
+        return;
+      }
+      payload = {
+        kind: "add",
+        ...(editingOverrideId === null ? { studentId: student.id } : {}),
+        classId: Number(overrideClassId),
+        replacesClassId: null,
+        startDate: overrideStartDate,
+        endDate: overrideEndDate,
+        note: overrideNote.trim() || null,
+      };
+    } else {
+      if (!overrideReplacesClassId) {
+        setOverrideError("Select a class to pause temporarily.");
+        return;
+      }
+      payload = {
+        kind: "pause",
+        ...(editingOverrideId === null ? { studentId: student.id } : {}),
+        replacesClassId: Number(overrideReplacesClassId),
+        classId: null,
+        startDate: overrideStartDate,
+        endDate: overrideEndDate,
+        note: overrideNote.trim() || null,
+      };
+    }
+
+    setSavingOverride(true);
+    try {
+      const url =
+        editingOverrideId !== null
+          ? `/api/enrollment-overrides/${editingOverrideId}`
+          : "/api/enrollment-overrides";
+      const res = await fetch(url, {
+        method: editingOverrideId !== null ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setOverrideError(
+          data.error ?? "Failed to save scheduled class change."
+        );
+        return;
+      }
+      setOverrideModalOpen(false);
+      setEditingOverrideId(null);
+      router.refresh();
+    } catch {
+      setOverrideError("Network error while saving scheduled class change.");
+    } finally {
+      setSavingOverride(false);
+    }
+  }
+
+  async function deleteEnrollmentOverride(ov: EnrollmentOverrideDto) {
+    if (
+      !window.confirm(
+        `Remove this scheduled class change (${formatOverrideDateRange(
+          ov.startDate,
+          ov.endDate
+        )})?`
+      )
+    ) {
+      return;
+    }
+    setDeletingOverrideId(ov.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/enrollment-overrides/${ov.id}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to delete scheduled class change.");
+        return;
+      }
+      router.refresh();
+    } catch {
+      setError("Network error while deleting scheduled class change.");
+    } finally {
+      setDeletingOverrideId(null);
+    }
+  }
+
+  function openAddClassModal() {
+    setAddClassError(null);
+    setAddClassId(
+      availableClassesToAdd[0] ? String(availableClassesToAdd[0].id) : ""
+    );
+    setAddClassModalOpen(true);
+  }
+
+  async function handleAddRegularClass(e: React.FormEvent) {
+    e.preventDefault();
+    setAddClassError(null);
+    if (!addClassId) {
+      setAddClassError("Select a class to enroll in permanently.");
+      return;
+    }
+    const nextClassIds = Array.from(
+      new Set([...student.baseClassIds, Number(addClassId)])
+    );
+    setAddingClass(true);
+    try {
+      const res = await fetch(`/api/students/${student.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ classIds: nextClassIds }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAddClassError(data.error ?? "Failed to add class.");
+        return;
+      }
+      setAddClassModalOpen(false);
+      router.refresh();
+    } catch {
+      setAddClassError("Network error while adding class.");
+    } finally {
+      setAddingClass(false);
+    }
+  }
+
+  async function handleRemoveRegularClass(cls: { id: number; name: string }) {
+    if (
+      !window.confirm(`Remove ${student.name} from ${cls.name} permanently?`)
+    ) {
+      return;
+    }
+    setRemovingClassId(cls.id);
+    setError(null);
+    try {
+      const nextClassIds = student.baseClassIds.filter((id) => id !== cls.id);
+      const res = await fetch(`/api/students/${student.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ classIds: nextClassIds }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to remove class.");
+        return;
+      }
+      router.refresh();
+    } catch {
+      setError("Network error while removing class.");
+    } finally {
+      setRemovingClassId(null);
+    }
   }
 
   function toggleClass(classId: number) {
@@ -270,9 +615,24 @@ export default function StudentDetailClient({
 
   async function handleToggleActive() {
     const nextIsActive = !student.isActive;
-    if (!nextIsActive && student.classes.length > 0) {
+    const overrideCount = student.enrollmentOverrides.length;
+    if (!nextIsActive && (student.classes.length > 0 || student.baseClasses.length > 0 || overrideCount > 0)) {
+      const parts: string[] = [];
+      const classCount = Math.max(student.classes.length, student.baseClasses.length);
+      if (classCount > 0) {
+        parts.push(
+          `unenrolled from ${classCount} class${classCount === 1 ? "" : "es"}`
+        );
+      }
+      if (overrideCount > 0) {
+        parts.push(
+          `${overrideCount} scheduled class change${overrideCount === 1 ? "" : "s"} will be cleared`
+        );
+      }
       const confirmed = window.confirm(
-        `Mark ${student.name} as inactive? They will be unenrolled from ${student.classes.length} class${student.classes.length === 1 ? "" : "es"} and only their current USCF rating and USCF standings will be tracked.`
+        `Mark ${student.name} as inactive? They will be ${parts.join(
+          " and "
+        )}, and only their current USCF rating and USCF standings will be tracked.`
       );
       if (!confirmed) return;
     }
@@ -751,7 +1111,7 @@ export default function StudentDetailClient({
               </div>
               {profileForm.isActive && (
                 <div className="form-field form-field-full">
-                  <span className="form-label">Enrolled Classes</span>
+                  <span className="form-label">Regular / Ongoing Classes</span>
                   {student.allClasses.length === 0 ? (
                     <p className="form-hint">No classes created yet.</p>
                   ) : (
@@ -865,21 +1225,113 @@ export default function StudentDetailClient({
                     City: <strong>{student.city ?? "—"}</strong>
                   </span>
                 </div>
-                {student.isActive ? (
-                  <div className="chips" style={{ marginTop: 12 }}>
-                    {student.classes.length > 0 ? (
-                      student.classes.map((cls) => (
-                        <span key={cls.id} className="badge badge-green">
-                          {cls.name} · {cls.type} ({cls.location})
+                {student.isActive ? (() => {
+                  const sortedBaseClasses = [...student.baseClasses].sort(
+                    (a, b) => a.name.localeCompare(b.name)
+                  );
+                  const activeTempClasses = student.classes
+                    .filter((c) => student.tempClassIds.includes(c.id))
+                    .sort((a, b) => a.name.localeCompare(b.name));
+                  const upcomingCount = student.enrollmentOverrides.filter(
+                    (ov) => getEnrollmentOverrideStatus(ov, todayIso) === "upcoming"
+                  ).length;
+                  const hasAnyClass =
+                    sortedBaseClasses.length > 0 ||
+                    activeTempClasses.length > 0;
+                  return (
+                    <div className="chips" style={{ marginTop: 12 }}>
+                      {hasAnyClass ? (
+                        <>
+                          {sortedBaseClasses.map((cls) => {
+                            const activeReplacement =
+                              student.enrollmentOverrides.find(
+                                (ov) =>
+                                  ov.replacesClassId === cls.id &&
+                                  isDateInRange(
+                                    todayIso,
+                                    ov.startDate,
+                                    ov.endDate
+                                  )
+                              );
+                            if (activeReplacement) {
+                              const suffix =
+                                activeReplacement.kind === "switch"
+                                  ? `switched → ${
+                                      activeReplacement.className ?? "class"
+                                    }`
+                                  : "paused";
+                              return (
+                                <span
+                                  key={`base-${cls.id}`}
+                                  className="badge badge-neutral class-chip-overridden"
+                                  title={`Regular class (${cls.location}) — ${suffix} through ${formatDateOnly(
+                                    activeReplacement.endDate
+                                  )}`}
+                                >
+                                  {cls.name} · {suffix} thru{" "}
+                                  {formatDateOnly(activeReplacement.endDate)}
+                                </span>
+                              );
+                            }
+                            return (
+                              <span
+                                key={`base-${cls.id}`}
+                                className="badge badge-green"
+                              >
+                                {cls.name} · {cls.type} ({cls.location})
+                              </span>
+                            );
+                          })}
+                          {activeTempClasses.map((cls) => {
+                            const activeTempOv =
+                              student.enrollmentOverrides.find(
+                                (ov) =>
+                                  ov.classId === cls.id &&
+                                  isDateInRange(
+                                    todayIso,
+                                    ov.startDate,
+                                    ov.endDate
+                                  )
+                              );
+                            return (
+                              <span
+                                key={`temp-${cls.id}`}
+                                className="badge badge-brass"
+                                title={
+                                  activeTempOv
+                                    ? `Temporary enrollment through ${formatDateOnly(
+                                        activeTempOv.endDate
+                                      )}`
+                                    : "Temporary enrollment today"
+                                }
+                              >
+                                Temp: {cls.name}
+                                {activeTempOv
+                                  ? ` · thru ${formatDateOnly(
+                                      activeTempOv.endDate
+                                    )}`
+                                  : ""}
+                              </span>
+                            );
+                          })}
+                        </>
+                      ) : (
+                        <span className="badge badge-neutral">
+                          No classes assigned
                         </span>
-                      ))
-                    ) : (
-                      <span className="badge badge-neutral">
-                        No classes assigned
-                      </span>
-                    )}
-                  </div>
-                ) : (
+                      )}
+                      {upcomingCount > 0 && (
+                        <a
+                          href="#scheduled-changes"
+                          className="badge badge-info override-chip-link"
+                        >
+                          {upcomingCount} upcoming{" "}
+                          {upcomingCount === 1 ? "exception" : "exceptions"}
+                        </a>
+                      )}
+                    </div>
+                  );
+                })() : (
                   <p className="form-hint" style={{ marginTop: 10 }}>
                     Inactive student — tracking current USCF rating and USCF
                     standings only.
@@ -909,6 +1361,250 @@ export default function StudentDetailClient({
           </div>
         )}
       </section>
+
+      {student.isActive && (() => {
+        const activeAndUpcoming = student.enrollmentOverrides.filter(
+          (ov) => getEnrollmentOverrideStatus(ov, todayIso) !== "past"
+        );
+        const pastOverrides = student.enrollmentOverrides.filter(
+          (ov) => getEnrollmentOverrideStatus(ov, todayIso) === "past"
+        );
+
+        const renderOverrideRow = (ov: EnrollmentOverrideDto) => {
+          const status = getEnrollmentOverrideStatus(ov, todayIso);
+          const statusBadge =
+            status === "active"
+              ? { cls: "badge-green", label: "Active now" }
+              : status === "upcoming"
+                ? { cls: "badge-info", label: "Upcoming" }
+                : { cls: "badge-neutral", label: "Past" };
+          const summary =
+            ov.kind === "switch"
+              ? `Temp switch: ${ov.replacesClassName ?? "Unknown class"} → ${
+                  ov.className ?? "Unknown class"
+                }`
+              : ov.kind === "add"
+                ? `Temp add: + ${ov.className ?? "Unknown class"}`
+                : `Temp pause: ${ov.replacesClassName ?? "Unknown class"}`;
+          const resumeDate = addDaysToIsoDate(ov.endDate, 1);
+          const detailLine =
+            ov.kind === "switch"
+              ? `Returns to ${ov.replacesClassName ?? "original class"} on ${formatDateOnly(
+                  resumeDate
+                )}`
+              : ov.kind === "add"
+                ? `Extra class ends after ${formatDateOnly(ov.endDate)}`
+                : `Resumes ${ov.replacesClassName ?? "class"} on ${formatDateOnly(
+                    resumeDate
+                  )}`;
+
+          return (
+            <div key={ov.id} className="enrollment-override-row">
+              <div className="enrollment-override-main">
+                <div className="enrollment-override-title">
+                  <span className={`badge badge-compact ${statusBadge.cls}`}>
+                    {statusBadge.label}
+                  </span>
+                  <strong>{summary}</strong>
+                </div>
+                <div className="sub-text tabular">
+                  {formatOverrideDateRange(ov.startDate, ov.endDate)} ·{" "}
+                  {detailLine}
+                </div>
+                {ov.note && <div className="sub-text">Note: {ov.note}</div>}
+              </div>
+              <div className="enrollment-override-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={deletingOverrideId === ov.id}
+                  onClick={() => openEditOverrideModal(ov)}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={deletingOverrideId === ov.id}
+                  onClick={() => void deleteEnrollmentOverride(ov)}
+                >
+                  {deletingOverrideId === ov.id ? "…" : "Delete"}
+                </button>
+              </div>
+            </div>
+          );
+        };
+
+        const sortedBaseClasses = [...student.baseClasses].sort((a, b) =>
+          a.name.localeCompare(b.name)
+        );
+
+        return (
+          <section
+            id="scheduled-changes"
+            className="card"
+            style={{ marginBottom: 20 }}
+          >
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Classes &amp; Scheduled Exceptions</h2>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={availableClassesToAdd.length === 0}
+                  title={
+                    availableClassesToAdd.length === 0
+                      ? "Student is already enrolled in all classes"
+                      : "Permanently enroll in a class"
+                  }
+                  onClick={openAddClassModal}
+                >
+                  + Add Class
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={student.allClasses.length === 0}
+                  onClick={openCreateOverrideModal}
+                >
+                  + Schedule Exception
+                </button>
+              </div>
+            </div>
+
+            <div className="card-body">
+              <div style={{ marginBottom: 18 }}>
+                <div className="classes-subsection-label">
+                  Regularly Scheduled Classes ({sortedBaseClasses.length})
+                </div>
+              {sortedBaseClasses.length === 0 ? (
+                <p className="sub-text" style={{ margin: 0 }}>
+                  No regularly scheduled classes assigned.
+                </p>
+              ) : (
+                <div className="regular-class-list">
+                  {sortedBaseClasses.map((cls) => {
+                    const activeSwitch = activeAndUpcoming.find(
+                      (ov) =>
+                        ov.kind === "switch" &&
+                        ov.replacesClassId === cls.id &&
+                        isDateInRange(todayIso, ov.startDate, ov.endDate)
+                    );
+                    const scheduledPauses = activeAndUpcoming.filter(
+                      (ov) =>
+                        ov.kind === "pause" && ov.replacesClassId === cls.id
+                    );
+                    const isActivelyPaused = scheduledPauses.some((ov) =>
+                      isDateInRange(todayIso, ov.startDate, ov.endDate)
+                    );
+                    return (
+                      <div key={cls.id} className="regular-class-row">
+                        <div className="enrollment-override-main">
+                          <div className="enrollment-override-title">
+                            <strong>{cls.name}</strong>
+                            <span className="badge badge-neutral badge-compact">
+                              {cls.type}
+                            </span>
+                            <span
+                              className={`badge badge-compact ${
+                                cls.location === "online"
+                                  ? "badge-info"
+                                  : "badge-neutral"
+                              }`}
+                            >
+                              {cls.location}
+                            </span>
+                          </div>
+                          <div className="sub-text tabular">
+                            {formatClassSchedulesSummary(cls.schedules)}
+                          </div>
+                          {scheduledPauses.map((ov) => (
+                            <div
+                              key={ov.id}
+                              className="regular-class-pause-note tabular"
+                            >
+                              Paused{" "}
+                              {formatOverrideDateRange(
+                                ov.startDate,
+                                ov.endDate
+                              )}
+                              {ov.note ? ` · ${ov.note}` : ""}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="enrollment-override-actions">
+                          {activeSwitch ? (
+                            <span className="badge badge-brass badge-compact">
+                              Switched → {activeSwitch.className ?? "class"}{" "}
+                              thru {formatDateOnly(activeSwitch.endDate)}
+                            </span>
+                          ) : !isActivelyPaused ? (
+                            <span className="badge badge-green badge-compact">
+                              Regular
+                            </span>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="btn-icon-remove"
+                            aria-label={`Remove ${cls.name}`}
+                            title={`Remove ${cls.name}`}
+                            disabled={removingClassId === cls.id}
+                            onClick={() => void handleRemoveRegularClass(cls)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="classes-subsection-label">
+                Overrides &amp; Exceptions ({activeAndUpcoming.length}{" "}
+                active/upcoming)
+              </div>
+              {activeAndUpcoming.length === 0 ? (
+                <div className="empty-state" style={{ padding: "14px 12px" }}>
+                  <p className="empty-state-desc" style={{ marginBottom: 0 }}>
+                    No active or upcoming overrides or exceptions.
+                  </p>
+                </div>
+              ) : (
+                <div className="enrollment-override-list">
+                  {activeAndUpcoming.map(renderOverrideRow)}
+                </div>
+              )}
+            </div>
+
+            {pastOverrides.length > 0 && (
+              <div style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setShowPastOverrides((prev) => !prev)}
+                >
+                  {showPastOverrides ? "Hide" : "Show"} past (
+                  {pastOverrides.length})
+                </button>
+                {showPastOverrides && (
+                  <div
+                    className="enrollment-override-list"
+                    style={{ marginTop: 8 }}
+                  >
+                    {pastOverrides.map(renderOverrideRow)}
+                  </div>
+                )}
+              </div>
+            )}
+            </div>
+          </section>
+        );
+      })()}
 
       <div className="detail-grid">
         {/* Ratings Card */}
@@ -2116,6 +2812,374 @@ export default function StudentDetailClient({
             </div>
           )}
         </section>
+      )}
+
+      {overrideModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="override-modal-title"
+          onClick={() => {
+            if (!savingOverride) setOverrideModalOpen(false);
+          }}
+        >
+          <div
+            className="modal-panel"
+            style={{ maxWidth: 560 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2 id="override-modal-title" className="modal-title">
+                {editingOverrideId !== null
+                  ? "Edit Scheduled Class Change"
+                  : "Schedule Class Change"}
+              </h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={savingOverride}
+                onClick={() => setOverrideModalOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+            <form
+              onSubmit={saveEnrollmentOverride}
+              className="modal-body section-stack"
+            >
+              {overrideError && (
+                <div className="banner banner-err">{overrideError}</div>
+              )}
+
+              <div className="form-field">
+                <span className="form-label">Change Type</span>
+                <div className="preset-row">
+                  {(
+                    [
+                      { value: "switch", label: "Temp Switch" },
+                      { value: "add", label: "Temp Add" },
+                      { value: "pause", label: "Temp Pause" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`btn btn-sm ${
+                        overrideKind === opt.value
+                          ? "btn-primary"
+                          : "btn-secondary"
+                      }`}
+                      onClick={() => handleOverrideKindChange(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="form-grid">
+                {(overrideKind === "switch" || overrideKind === "pause") && (
+                  <div className="form-field">
+                    <label htmlFor="eo-from-class" className="form-label">
+                      {overrideKind === "switch"
+                        ? "From Class (paused temporarily)"
+                        : "Class to Pause"}
+                    </label>
+                    <select
+                      id="eo-from-class"
+                      className="select"
+                      value={overrideReplacesClassId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setOverrideReplacesClassId(val);
+                        if (
+                          overrideKind === "switch" &&
+                          overrideClassId === val
+                        ) {
+                          const alt = student.allClasses.find(
+                            (c) => String(c.id) !== val
+                          );
+                          setOverrideClassId(alt ? String(alt.id) : "");
+                        }
+                      }}
+                    >
+                      <option value="">Select class…</option>
+                      {(student.baseClasses.length > 0
+                        ? [
+                            ...student.baseClasses,
+                            ...student.allClasses.filter(
+                              (c) => !student.baseClassIds.includes(c.id)
+                            ),
+                          ]
+                        : student.allClasses
+                      ).map((cls) => (
+                        <option key={cls.id} value={cls.id}>
+                          {cls.name} ({cls.location})
+                          {student.baseClassIds.includes(cls.id)
+                            ? ""
+                            : " — not regular"}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {(overrideKind === "switch" || overrideKind === "add") && (
+                  <div className="form-field">
+                    <label htmlFor="eo-to-class" className="form-label">
+                      {overrideKind === "switch"
+                        ? "To Class (temporary)"
+                        : "Class to Add Temporarily"}
+                    </label>
+                    <select
+                      id="eo-to-class"
+                      className="select"
+                      value={overrideClassId}
+                      onChange={(e) => setOverrideClassId(e.target.value)}
+                    >
+                      <option value="">Select class…</option>
+                      {(overrideKind === "add"
+                        ? [
+                            ...student.allClasses.filter(
+                              (c) => !student.baseClassIds.includes(c.id)
+                            ),
+                            ...student.baseClasses,
+                          ]
+                        : student.allClasses.filter(
+                            (c) => String(c.id) !== overrideReplacesClassId
+                          )
+                      ).map((cls) => (
+                        <option key={cls.id} value={cls.id}>
+                          {cls.name} ({cls.location})
+                          {overrideKind === "add" &&
+                          student.baseClassIds.includes(cls.id)
+                            ? " — already regular"
+                            : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="form-field">
+                  <label htmlFor="eo-start" className="form-label">
+                    Start Date (inclusive)
+                  </label>
+                  <input
+                    id="eo-start"
+                    type="date"
+                    className="input tabular"
+                    value={overrideStartDate}
+                    onChange={(e) => setOverrideStartDate(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="eo-end" className="form-label">
+                    End Date (inclusive)
+                  </label>
+                  <input
+                    id="eo-end"
+                    type="date"
+                    className="input tabular"
+                    value={overrideEndDate}
+                    onChange={(e) => setOverrideEndDate(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="form-field form-field-full">
+                  <div className="preset-row">
+                    <span className="sub-text">Quick range:</span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-xs"
+                      onClick={() => applyOverridePreset("next_month")}
+                    >
+                      Next month
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-xs"
+                      onClick={() => applyOverridePreset("1_week")}
+                    >
+                      1 week
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-xs"
+                      onClick={() => applyOverridePreset("4_weeks")}
+                    >
+                      4 weeks
+                    </button>
+                  </div>
+                </div>
+
+                <div className="form-field form-field-full">
+                  <label htmlFor="eo-note" className="form-label">
+                    Note (optional)
+                  </label>
+                  <input
+                    id="eo-note"
+                    className="input"
+                    maxLength={300}
+                    placeholder="e.g., Family travel schedule or tournament prep"
+                    value={overrideNote}
+                    onChange={(e) => setOverrideNote(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {overrideStartDate &&
+                overrideEndDate &&
+                overrideStartDate <= overrideEndDate &&
+                (() => {
+                  const fromName = student.allClasses.find(
+                    (c) => String(c.id) === overrideReplacesClassId
+                  )?.name;
+                  const toName = student.allClasses.find(
+                    (c) => String(c.id) === overrideClassId
+                  )?.name;
+                  const resumeDate = addDaysToIsoDate(overrideEndDate, 1);
+                  let previewText = "";
+                  if (overrideKind === "switch" && fromName && toName) {
+                    previewText = `From ${formatDateOnly(
+                      overrideStartDate
+                    )} through ${formatDateOnly(
+                      overrideEndDate
+                    )}, ${student.name} will attend ${toName} instead of ${fromName}. On ${formatDateOnly(
+                      resumeDate
+                    )}, they automatically return to ${fromName}.`;
+                  } else if (overrideKind === "add" && toName) {
+                    previewText = `From ${formatDateOnly(
+                      overrideStartDate
+                    )} through ${formatDateOnly(
+                      overrideEndDate
+                    )}, ${student.name} will also attend ${toName} in addition to their regular classes. After ${formatDateOnly(
+                      overrideEndDate
+                    )}, ${toName} ends automatically.`;
+                  } else if (overrideKind === "pause" && fromName) {
+                    previewText = `From ${formatDateOnly(
+                      overrideStartDate
+                    )} through ${formatDateOnly(
+                      overrideEndDate
+                    )}, ${student.name} will be paused from ${fromName} (other classes stay unchanged). On ${formatDateOnly(
+                      resumeDate
+                    )}, they automatically return to ${fromName}.`;
+                  }
+                  if (!previewText) return null;
+                  return (
+                    <div className="enrollment-preview-box">{previewText}</div>
+                  );
+                })()}
+
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={savingOverride}
+                  onClick={() => setOverrideModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={savingOverride}
+                >
+                  {savingOverride
+                    ? "Saving…"
+                    : editingOverrideId !== null
+                      ? "Save Changes"
+                      : "Schedule Change"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {addClassModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-regular-class-modal-title"
+          onClick={() => {
+            if (!addingClass) setAddClassModalOpen(false);
+          }}
+        >
+          <div
+            className="modal-panel"
+            style={{ maxWidth: 460 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2 id="add-regular-class-modal-title" className="modal-title">
+                Add Regular Class
+              </h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={addingClass}
+                onClick={() => setAddClassModalOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+            <form
+              onSubmit={handleAddRegularClass}
+              className="modal-body section-stack"
+            >
+              {addClassError && (
+                <div className="banner banner-err">{addClassError}</div>
+              )}
+              <div className="form-field">
+                <label htmlFor="add-regular-class-select" className="form-label">
+                  Class
+                </label>
+                <select
+                  id="add-regular-class-select"
+                  className="select"
+                  value={addClassId}
+                  onChange={(e) => setAddClassId(e.target.value)}
+                  required
+                >
+                  <option value="">Select class…</option>
+                  {availableClassesToAdd.map((cls) => (
+                    <option key={cls.id} value={cls.id}>
+                      {cls.name} ({cls.location}) ·{" "}
+                      {formatClassSchedulesSummary(cls.schedules)}
+                    </option>
+                  ))}
+                </select>
+                <p className="form-hint">
+                  Permanently enrolls {student.name} in this class until
+                  removed.
+                </p>
+              </div>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={addingClass}
+                  onClick={() => setAddClassModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={addingClass || !addClassId}
+                >
+                  {addingClass ? "Adding…" : "Add Class"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

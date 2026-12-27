@@ -5,9 +5,14 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import DbBanner from "@/components/DbBanner";
 import {
+  getEnrollmentOverrideStatus,
+  isDateInRange,
+} from "@/lib/enrollments";
+import {
   computeAge,
   formatCompactRelativeAge,
   formatCompactSupplementMonth,
+  formatDateOnly,
   formatPacificDateTime,
   formatProvisionalTag,
   formatShortDate,
@@ -17,6 +22,10 @@ import {
   getRatingRecencyTier,
   getSyncFreshnessTier,
 } from "@/lib/format";
+import {
+  formatIsoDateShort,
+  getCurrentPacificTime,
+} from "@/lib/pacific-time";
 import {
   STUDENT_GRADE_SUGGESTIONS,
   type ClassDto,
@@ -202,6 +211,19 @@ function getUscfProfileInfo(uscfId: string | null): {
   };
 }
 
+function formatCompactOverrideRange(
+  startDate: string,
+  endDate: string,
+  todayYear: string
+): string {
+  const fmt = (iso: string) => {
+    const short = formatIsoDateShort(iso);
+    return iso.slice(0, 4) !== todayYear ? `${short}, ${iso.slice(0, 4)}` : short;
+  };
+  if (startDate === endDate) return fmt(startDate);
+  return `${fmt(startDate)} – ${fmt(endDate)}`;
+}
+
 function getSortValue(student: StudentSummaryDto, key: SortKey): string | number | null {
   switch (key) {
     case "name":
@@ -222,12 +244,15 @@ function getSortValue(student: StudentSummaryDto, key: SortKey): string | number
       return getStudentLatestChessComChange(student)?.recordedAtMs ?? null;
     case "uscfChange":
       return getStudentLatestUscfChange(student)?.recordedAtMs ?? null;
-    case "classes":
-      if (student.classes.length === 0) return null;
-      return student.classes
+    case "classes": {
+      const sortSource =
+        student.baseClasses.length > 0 ? student.baseClasses : student.classes;
+      if (sortSource.length === 0) return null;
+      return sortSource
         .map((c) => c.name.toLowerCase())
         .sort((a, b) => a.localeCompare(b))
         .join(", ");
+    }
   }
 }
 
@@ -285,10 +310,11 @@ export default function StudentSummaryClient({
     const counts = new Map<number, number>();
     let unassigned = 0;
     for (const s of activeStudents) {
-      if (s.classIds.length === 0) {
+      const unionIds = new Set<number>([...s.baseClassIds, ...s.classIds]);
+      if (unionIds.size === 0) {
         unassigned++;
       } else {
-        for (const cid of s.classIds) {
+        for (const cid of unionIds) {
           counts.set(cid, (counts.get(cid) ?? 0) + 1);
         }
       }
@@ -414,12 +440,14 @@ export default function StudentSummaryClient({
     const filtered = viewStudents.filter((s) => {
       if (statusView === "active") {
         if (classFilter === "unassigned") {
-          if (s.classIds.length !== 0) return false;
-        } else if (
-          classFilter !== "all" &&
-          !s.classIds.includes(Number(classFilter))
-        ) {
-          return false;
+          if (s.baseClassIds.length !== 0 || s.classIds.length !== 0) {
+            return false;
+          }
+        } else if (classFilter !== "all") {
+          const cid = Number(classFilter);
+          if (!s.baseClassIds.includes(cid) && !s.classIds.includes(cid)) {
+            return false;
+          }
         }
       }
       if (genderFilter === "unset") {
@@ -1713,52 +1741,191 @@ export default function StudentSummaryClient({
                         )}
                       </td>
                       <td className="classes-cell">
-                        <div className="chips">
-                          {student.classes.length > 0 ? (
-                            [...student.classes]
-                              .sort((a, b) => a.name.localeCompare(b.name))
-                              .map((cls) => {
-                                const filterVal = String(cls.id);
-                                const isSelected = classFilter === filterVal;
-                                return (
+                        {(() => {
+                          const todayIso = getCurrentPacificTime(
+                            new Date(renderedAt)
+                          ).date;
+                          const todayYear = todayIso.slice(0, 4);
+                          const sortedBaseClasses = [...student.baseClasses].sort(
+                            (a, b) => a.name.localeCompare(b.name)
+                          );
+                          return (
+                            <div className="classes-cell-stack">
+                              <div className="chips">
+                                {sortedBaseClasses.length > 0 ? (
+                                  sortedBaseClasses.map((cls) => {
+                                    const filterVal = String(cls.id);
+                                    const isSelected =
+                                      classFilter === filterVal;
+                                    const activeReplacement =
+                                      student.enrollmentOverrides.find(
+                                        (ov) =>
+                                          ov.replacesClassId === cls.id &&
+                                          isDateInRange(
+                                            todayIso,
+                                            ov.startDate,
+                                            ov.endDate
+                                          )
+                                      );
+                                    const isOverridden =
+                                      Boolean(activeReplacement);
+                                    const tooltip = isSelected
+                                      ? `Clear ${cls.name} filter`
+                                      : activeReplacement
+                                        ? activeReplacement.kind === "switch"
+                                          ? `Regular class — switched to ${
+                                              activeReplacement.className ??
+                                              "another class"
+                                            } until ${formatDateOnly(
+                                              activeReplacement.endDate
+                                            )}`
+                                          : `Regular class — paused until ${formatDateOnly(
+                                              activeReplacement.endDate
+                                            )}`
+                                        : `Filter by ${cls.name}`;
+                                    return (
+                                      <button
+                                        key={cls.id}
+                                        type="button"
+                                        className={`badge ${
+                                          isOverridden
+                                            ? "badge-neutral class-chip-overridden"
+                                            : "badge-green"
+                                        } badge-compact class-chip-btn${
+                                          isSelected
+                                            ? " class-chip-btn-active"
+                                            : ""
+                                        }`}
+                                        aria-pressed={isSelected}
+                                        title={tooltip}
+                                        onClick={() =>
+                                          toggleClassFilter(filterVal)
+                                        }
+                                      >
+                                        {cls.name}
+                                      </button>
+                                    );
+                                  })
+                                ) : student.enrollmentOverrides.length === 0 ? (
                                   <button
-                                    key={cls.id}
                                     type="button"
-                                    className={`badge badge-green badge-compact class-chip-btn${
-                                      isSelected ? " class-chip-btn-active" : ""
+                                    className={`badge badge-neutral badge-compact class-chip-btn${
+                                      classFilter === "unassigned"
+                                        ? " class-chip-btn-active"
+                                        : ""
                                     }`}
-                                    aria-pressed={isSelected}
+                                    aria-pressed={classFilter === "unassigned"}
                                     title={
-                                      isSelected
-                                        ? `Clear ${cls.name} filter`
-                                        : `Filter by ${cls.name}`
+                                      classFilter === "unassigned"
+                                        ? "Clear unassigned filter"
+                                        : "Filter students with no class"
                                     }
-                                    onClick={() => toggleClassFilter(filterVal)}
+                                    onClick={() =>
+                                      toggleClassFilter("unassigned")
+                                    }
                                   >
-                                    {cls.name}
+                                    No class
                                   </button>
-                                );
-                              })
-                          ) : (
-                            <button
-                              type="button"
-                              className={`badge badge-neutral badge-compact class-chip-btn${
-                                classFilter === "unassigned"
-                                  ? " class-chip-btn-active"
-                                  : ""
-                              }`}
-                              aria-pressed={classFilter === "unassigned"}
-                              title={
-                                classFilter === "unassigned"
-                                  ? "Clear unassigned filter"
-                                  : "Filter students with no class"
-                              }
-                              onClick={() => toggleClassFilter("unassigned")}
-                            >
-                              No class
-                            </button>
-                          )}
-                        </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className={`badge badge-neutral badge-compact class-chip-btn${
+                                      classFilter === "unassigned"
+                                        ? " class-chip-btn-active"
+                                        : ""
+                                    }`}
+                                    aria-pressed={classFilter === "unassigned"}
+                                    title={
+                                      classFilter === "unassigned"
+                                        ? "Clear unassigned filter"
+                                        : "No regular class — click to filter unassigned students"
+                                    }
+                                    onClick={() =>
+                                      toggleClassFilter("unassigned")
+                                    }
+                                  >
+                                    No regular class
+                                  </button>
+                                )}
+                              </div>
+                              {student.enrollmentOverrides.length > 0 && (
+                                <div className="chips">
+                                  {student.enrollmentOverrides.map((ov) => {
+                                    const status = getEnrollmentOverrideStatus(
+                                      ov,
+                                      todayIso
+                                    );
+                                    const isActiveOv = status === "active";
+                                    const prefix = isActiveOv ? "Now: " : "";
+                                    const range = formatCompactOverrideRange(
+                                      ov.startDate,
+                                      ov.endDate,
+                                      todayYear
+                                    );
+                                    const label =
+                                      ov.kind === "switch"
+                                        ? `${prefix}${
+                                            ov.replacesClassName ?? "Class"
+                                          } → ${
+                                            ov.className ?? "Class"
+                                          } (${range})`
+                                        : ov.kind === "add"
+                                          ? `${prefix}+ ${
+                                              ov.className ?? "Class"
+                                            } (${range})`
+                                          : `${prefix}Pause ${
+                                              ov.replacesClassName ?? "Class"
+                                            } (${range})`;
+                                    const fullStatus = isActiveOv
+                                      ? "Active exception"
+                                      : "Upcoming exception";
+                                    const fullDates =
+                                      ov.startDate === ov.endDate
+                                        ? formatDateOnly(ov.startDate)
+                                        : `${formatDateOnly(
+                                            ov.startDate
+                                          )} – ${formatDateOnly(ov.endDate)}`;
+                                    const tooltip = [
+                                      `${fullStatus}: ${fullDates}`,
+                                      ov.note ? `Note: ${ov.note}` : null,
+                                      "Click to view or edit exceptions",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ");
+                                    if (ov.kind === "pause") {
+                                      return (
+                                        <Link
+                                          key={ov.id}
+                                          href={`/students/${student.id}#scheduled-changes`}
+                                          className="override-pause-link tabular"
+                                          title={tooltip}
+                                        >
+                                          Paused{" "}
+                                          {ov.replacesClassName ?? "Class"} (
+                                          {range})
+                                        </Link>
+                                      );
+                                    }
+                                    return (
+                                      <Link
+                                        key={ov.id}
+                                        href={`/students/${student.id}#scheduled-changes`}
+                                        className={`badge badge-compact override-chip-link ${
+                                          isActiveOv
+                                            ? "badge-brass"
+                                            : "badge-info"
+                                        }`}
+                                        title={tooltip}
+                                      >
+                                        {label}
+                                      </Link>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td>
                         {student.city ? (

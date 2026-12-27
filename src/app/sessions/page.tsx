@@ -13,6 +13,7 @@ async function SessionsLoader() {
       initialSessions={data.sessions}
       classes={data.classes}
       students={data.students}
+      enrollmentOverrides={data.enrollmentOverrides}
     />
   );
 }

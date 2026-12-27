@@ -5,12 +5,15 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import DbBanner from "@/components/DbBanner";
 import { getEffectiveSessionRate, getTieredSessionRate } from "@/lib/billing";
+import { resolveClassRosterOnDate } from "@/lib/enrollments";
 import {
   formatClassSchedulesSummary,
   formatCurrency,
   formatDateTime,
 } from "@/lib/format";
 import {
+  getTodayPacificDate,
+  isValidIsoDate,
   isoToPacificDateTimeInput,
   pacificLocalInputToIso,
 } from "@/lib/pacific-time";
@@ -20,6 +23,7 @@ import {
   type AllowedDuration,
   type ClassDto,
   type DatabaseStatus,
+  type EnrollmentOverrideDto,
   type SessionDto,
 } from "@/lib/types";
 
@@ -35,6 +39,7 @@ interface Props {
   initialSessions: SessionDto[];
   classes: ClassDto[];
   students: StudentOption[];
+  enrollmentOverrides: EnrollmentOverrideDto[];
 }
 
 export default function SessionsClient({
@@ -42,6 +47,7 @@ export default function SessionsClient({
   initialSessions,
   classes,
   students,
+  enrollmentOverrides,
 }: Props) {
   const router = useRouter();
   const dbReady = dbStatus.status === "connected";
@@ -130,11 +136,29 @@ export default function SessionsClient({
   function selectEnrolledForClass() {
     const numericId = Number(classId);
     if (!numericId) return;
-    setSelectedStudentIds(
-      students
-        .filter((s) => s.isActive && s.classIds.includes(numericId))
-        .map((s) => s.id)
+    const rawDate = dateTime.slice(0, 10);
+    const sessionDate = isValidIsoDate(rawDate)
+      ? rawDate
+      : getTodayPacificDate();
+    const activeStudents = students.filter((s) => s.isActive);
+    const baseClassIdsByStudent = new Map<number, number[]>();
+    for (const s of activeStudents) {
+      baseClassIdsByStudent.set(s.id, s.classIds);
+    }
+    const overridesByStudent = new Map<number, EnrollmentOverrideDto[]>();
+    for (const ov of enrollmentOverrides) {
+      const list = overridesByStudent.get(ov.studentId) ?? [];
+      list.push(ov);
+      overridesByStudent.set(ov.studentId, list);
+    }
+    const roster = resolveClassRosterOnDate(
+      numericId,
+      sessionDate,
+      activeStudents,
+      baseClassIdsByStudent,
+      overridesByStudent
     );
+    setSelectedStudentIds(roster.scheduledStudents.map((s) => s.id));
   }
 
   function startEdit(session: SessionDto) {

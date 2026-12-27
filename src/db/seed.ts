@@ -54,7 +54,7 @@ function monthsAgoDate(monthsAgo: number, day: number, hour = 12, minute = 0): D
 
 async function truncateAll(db: NodePgDatabase<typeof schema>) {
   await db.execute(
-    sql`TRUNCATE TABLE schedule_overrides, availability_overrides, availability_rules, class_schedules, session_students, sessions, payments, standings, ratings, student_classes, students, classes RESTART IDENTITY CASCADE`
+    sql`TRUNCATE TABLE enrollment_overrides, schedule_overrides, availability_overrides, availability_rules, class_schedules, session_students, sessions, payments, standings, ratings, student_classes, students, classes RESTART IDENTITY CASCADE`
   );
 }
 

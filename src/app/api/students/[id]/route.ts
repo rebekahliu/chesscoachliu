@@ -2,7 +2,7 @@ import { metric } from "@vercel/functions";
 import { eq } from "drizzle-orm";
 import { connection, NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { studentClasses, students } from "@/db/schema";
+import { enrollmentOverrides, studentClasses, students } from "@/db/schema";
 import {
   databaseErrorResponse,
   ensureDatabaseConfigured,
@@ -111,6 +111,10 @@ export async function PATCH(
       if (existing.isActive && !nextIsActive) {
         updateValues.chessComSyncError = null;
       }
+      if (!existing.isActive && nextIsActive) {
+        updateValues.uscfOfficialSyncedCycle = null;
+        updateValues.uscfStandingsSyncedReportDate = null;
+      }
 
       if (
         parsed.data.uscfId !== undefined &&
@@ -118,6 +122,8 @@ export async function PATCH(
       ) {
         updateValues.uscfSyncedAt = null;
         updateValues.uscfSyncError = null;
+        updateValues.uscfOfficialSyncedCycle = null;
+        updateValues.uscfStandingsSyncedReportDate = null;
       }
       if (
         parsed.data.chessComId !== undefined &&
@@ -146,6 +152,9 @@ export async function PATCH(
 
       if (!nextIsActive) {
         await tx.delete(studentClasses).where(eq(studentClasses.studentId, id));
+        await tx
+          .delete(enrollmentOverrides)
+          .where(eq(enrollmentOverrides.studentId, id));
       } else if (validClassIds !== undefined) {
         await tx.delete(studentClasses).where(eq(studentClasses.studentId, id));
         if (validClassIds.length > 0) {

@@ -25,6 +25,8 @@ export const students = pgTable("students", {
   chessComSyncedAt: timestamp("chess_com_synced_at", { withTimezone: true }),
   uscfSyncError: text("uscf_sync_error"),
   chessComSyncError: text("chess_com_sync_error"),
+  uscfOfficialSyncedCycle: date("uscf_official_synced_cycle"),
+  uscfStandingsSyncedReportDate: date("uscf_standings_synced_report_date"),
   startDate: date("start_date"),
   birthday: date("birthday"),
   grade: text("grade"),
@@ -78,6 +80,37 @@ export const studentClasses = pgTable(
   (table) => [primaryKey({ columns: [table.studentId, table.classId] })]
 );
 
+export const enrollmentOverrides = pgTable(
+  "enrollment_overrides",
+  {
+    id: serial("id").primaryKey(),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    classId: integer("class_id").references(() => classes.id, {
+      onDelete: "cascade",
+    }),
+    replacesClassId: integer("replaces_class_id").references(() => classes.id, {
+      onDelete: "cascade",
+    }),
+    startDate: date("start_date").notNull(),
+    endDate: date("end_date").notNull(),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("enrollment_overrides_student_id_idx").on(table.studentId),
+    index("enrollment_overrides_dates_idx").on(table.startDate, table.endDate),
+    index("enrollment_overrides_class_id_idx").on(table.classId),
+    index("enrollment_overrides_replaces_class_id_idx").on(
+      table.replacesClassId
+    ),
+  ]
+);
+
 export const ratings = pgTable("ratings", {
   id: serial("id").primaryKey(),
   studentId: integer("student_id")
@@ -103,16 +136,95 @@ export const standings = pgTable("standings", {
   ranking: integer("ranking").notNull(),
 });
 
-export const payments = pgTable("payments", {
-  id: serial("id").primaryKey(),
-  studentId: integer("student_id")
-    .notNull()
-    .references(() => students.id, { onDelete: "cascade" }),
-  datetime: timestamp("datetime", { withTimezone: true }).notNull(),
-  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
-  source: text("source").notNull(),
-  note: text("note"),
-});
+export const incomingPayments = pgTable(
+  "incoming_payments",
+  {
+    id: serial("id").primaryKey(),
+    status: text("status").notNull().default("pending"),
+    emailMessageId: text("email_message_id").notNull(),
+    transactionRef: text("transaction_ref"),
+    parsedSource: text("parsed_source"),
+    parseStatus: text("parse_status").notNull().default("parsed"),
+    amount: numeric("amount", { precision: 10, scale: 2 }),
+    paymentDatetime: timestamp("payment_datetime", { withTimezone: true }),
+    payerName: text("payer_name"),
+    payerEmail: text("payer_email"),
+    memo: text("memo"),
+    suggestedStudentId: integer("suggested_student_id").references(
+      () => students.id,
+      { onDelete: "set null" }
+    ),
+    matchReason: text("match_reason"),
+    rawSubject: text("raw_subject"),
+    rawFrom: text("raw_from"),
+    rawTo: text("raw_to"),
+    rawText: text("raw_text"),
+    emailReceivedAt: timestamp("email_received_at", {
+      withTimezone: true,
+    }).notNull(),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("incoming_payments_email_message_id_unique").on(
+      table.emailMessageId
+    ),
+    uniqueIndex("incoming_payments_source_tx_ref_unique")
+      .on(table.parsedSource, table.transactionRef)
+      .where(
+        sql`${table.parsedSource} IS NOT NULL AND ${table.transactionRef} IS NOT NULL`
+      ),
+    index("incoming_payments_status_created_idx").on(
+      table.status,
+      table.createdAt
+    ),
+  ]
+);
+
+export const studentPayers = pgTable(
+  "student_payers",
+  {
+    id: serial("id").primaryKey(),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id, { onDelete: "cascade" }),
+    source: text("source"),
+    payerNameNormalized: text("payer_name_normalized"),
+    payerEmailNormalized: text("payer_email_normalized"),
+    displayLabel: text("display_label").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("student_payers_student_id_idx").on(table.studentId),
+    index("student_payers_email_norm_idx").on(table.payerEmailNormalized),
+    index("student_payers_name_norm_idx").on(table.payerNameNormalized),
+  ]
+);
+
+export const payments = pgTable(
+  "payments",
+  {
+    id: serial("id").primaryKey(),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id, { onDelete: "cascade" }),
+    datetime: timestamp("datetime", { withTimezone: true }).notNull(),
+    amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+    source: text("source").notNull(),
+    note: text("note"),
+    incomingPaymentId: integer("incoming_payment_id").references(
+      () => incomingPayments.id,
+      { onDelete: "set null" }
+    ),
+  },
+  (table) => [
+    index("payments_incoming_payment_id_idx").on(table.incomingPaymentId),
+  ]
+);
 
 export const sessions = pgTable(
   "sessions",
@@ -237,10 +349,14 @@ export type NewStudentRow = typeof students.$inferInsert;
 export type ClassRow = typeof classes.$inferSelect;
 export type NewClassRow = typeof classes.$inferInsert;
 export type ClassScheduleRow = typeof classSchedules.$inferSelect;
+export type EnrollmentOverrideRow = typeof enrollmentOverrides.$inferSelect;
+export type NewEnrollmentOverrideRow = typeof enrollmentOverrides.$inferInsert;
 export type ScheduleOverrideRow = typeof scheduleOverrides.$inferSelect;
 export type AvailabilityRuleRow = typeof availabilityRules.$inferSelect;
 export type AvailabilityOverrideRow = typeof availabilityOverrides.$inferSelect;
 export type RatingRow = typeof ratings.$inferSelect;
 export type StandingRow = typeof standings.$inferSelect;
 export type PaymentRow = typeof payments.$inferSelect;
+export type IncomingPaymentRow = typeof incomingPayments.$inferSelect;
+export type StudentPayerRow = typeof studentPayers.$inferSelect;
 export type SessionRow = typeof sessions.$inferSelect;
