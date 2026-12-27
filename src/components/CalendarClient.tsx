@@ -517,6 +517,7 @@ export default function CalendarClient({
     for (const s of students) {
       const ref: RefItem = { id: s.id, name: s.name };
       byId.set(s.id, ref);
+      if (!s.isActive) continue;
       for (const cid of s.classIds) {
         const list = byClass.get(cid);
         if (list) list.push(ref);
@@ -873,13 +874,15 @@ export default function CalendarClient({
         linkedSet.add(s.id);
       }
     }
-    return [...students].sort((a, b) => {
-      const aLinked = linkedSet.has(a.id) ? 0 : 1;
-      const bLinked = linkedSet.has(b.id) ? 0 : 1;
-      if (aLinked !== bLinked) return aLinked - bLinked;
-      return a.name.localeCompare(b.name);
-    });
-  }, [logModalEvent, students]);
+    return students
+      .filter((s) => s.isActive || logStudentIds.includes(s.id))
+      .sort((a, b) => {
+        const aLinked = linkedSet.has(a.id) ? 0 : 1;
+        const bLinked = linkedSet.has(b.id) ? 0 : 1;
+        if (aLinked !== bLinked) return aLinked - bLinked;
+        return a.name.localeCompare(b.name);
+      });
+  }, [logModalEvent, students, logStudentIds]);
 
   const logTrimmedOverride = logPriceOverride.trim();
   const logParsedOverride =
@@ -4077,7 +4080,10 @@ export default function CalendarClient({
                               checked={checked}
                               onChange={() => toggleLogStudent(st.id)}
                             />
-                            <span>{st.name}</span>
+                            <span>
+                              {st.name}
+                              {!st.isActive ? " (inactive)" : ""}
+                            </span>
                           </label>
                         );
                       })}
@@ -4167,11 +4173,16 @@ export default function CalendarClient({
                     onChange={(e) => setIrregStudentId(e.target.value)}
                   >
                     <option value="">None / Group</option>
-                    {students.map((st) => (
-                      <option key={st.id} value={String(st.id)}>
-                        {st.name}
-                      </option>
-                    ))}
+                    {students
+                      .filter(
+                        (st) => st.isActive || String(st.id) === irregStudentId
+                      )
+                      .map((st) => (
+                        <option key={st.id} value={String(st.id)}>
+                          {st.name}
+                          {!st.isActive ? " (inactive)" : ""}
+                        </option>
+                      ))}
                   </select>
                 </div>
 

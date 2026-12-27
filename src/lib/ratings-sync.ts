@@ -1,5 +1,5 @@
 import { metric } from "@vercel/functions";
-import { desc, eq, inArray, isNotNull, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, or } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   ratings,
@@ -47,6 +47,7 @@ export async function syncRatings(options?: {
           .select({
             id: students.id,
             name: students.name,
+            isActive: students.isActive,
             uscfId: students.uscfId,
             chessComId: students.chessComId,
           })
@@ -56,21 +57,28 @@ export async function syncRatings(options?: {
           .select({
             id: students.id,
             name: students.name,
+            isActive: students.isActive,
             uscfId: students.uscfId,
             chessComId: students.chessComId,
           })
           .from(students)
-          .where(or(isNotNull(students.uscfId), isNotNull(students.chessComId)));
+          .where(
+            or(
+              isNotNull(students.uscfId),
+              and(eq(students.isActive, true), isNotNull(students.chessComId))
+            )
+          );
 
   const candidateStudents = await query;
   const targetStudents = candidateStudents
     .map((s) => ({
       id: s.id,
       name: s.name,
+      isActive: s.isActive,
       uscfId: s.uscfId?.trim() || null,
       chessComId: s.chessComId?.trim() || null,
     }))
-    .filter((s) => s.uscfId !== null || s.chessComId !== null);
+    .filter((s) => s.uscfId !== null || (s.isActive && s.chessComId !== null));
 
   if (targetStudents.length === 0) {
     metric("ratings_sync.runs", 1, { trigger, outcome: "success" });
@@ -166,7 +174,9 @@ export async function syncRatings(options?: {
 
     if (student.uscfId) {
       try {
-        const fetched = await fetchUscfPlayerRatings(student.uscfId);
+        const fetched = await fetchUscfPlayerRatings(student.uscfId, {
+          includeOfficialSupplements: student.isActive,
+        });
         currentRating = fetched.current?.rating ?? null;
         officialRating = fetched.activeOfficial?.rating ?? null;
         officialSupplementDate = fetched.activeOfficial?.supplementDate ?? null;
@@ -283,7 +293,7 @@ export async function syncRatings(options?: {
       }
     }
 
-    if (student.chessComId) {
+    if (student.isActive && student.chessComId) {
       try {
         const fetched = await fetchChessComRapidRating(student.chessComId);
         chessComRapidRating = fetched.rapidRating;
@@ -332,7 +342,7 @@ export async function syncRatings(options?: {
     }
 
     const attemptedCount =
-      (student.uscfId ? 1 : 0) + (student.chessComId ? 1 : 0);
+      (student.uscfId ? 1 : 0) + (student.isActive && student.chessComId ? 1 : 0);
     const errorCount = (uscfError ? 1 : 0) + (chessComError ? 1 : 0);
     const errorParts: string[] = [];
     if (uscfError) errorParts.push(`USCF: ${uscfError}`);

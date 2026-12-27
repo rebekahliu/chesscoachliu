@@ -18,6 +18,7 @@ export const students = pgTable("students", {
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
   gender: text("gender"),
+  isActive: boolean("is_active").default(true).notNull(),
   uscfId: text("uscf_id"),
   chessComId: text("chess_com_id"),
   uscfSyncedAt: timestamp("uscf_synced_at", { withTimezone: true }),

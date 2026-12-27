@@ -23,14 +23,14 @@ import {
   type PaymentDto,
   type PaymentsBookkeepingPayloadDto,
   type PaymentSource,
-  type RefItem,
   type StudentMonthlyBalanceDto,
+  type StudentOptionItem,
 } from "@/lib/types";
 
 interface Props {
   dbStatus: DatabaseStatus;
   bookkeeping: PaymentsBookkeepingPayloadDto;
-  students: RefItem[];
+  students: StudentOptionItem[];
   initialStudentId?: number | null;
 }
 
@@ -101,8 +101,18 @@ export default function PaymentsClient({
   );
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [editingPaymentId, setEditingPaymentId] = useState<number | null>(null);
+  const activeStudentOptions = useMemo(
+    () => students.filter((s) => s.isActive),
+    [students]
+  );
+  const inactiveStudentOptions = useMemo(
+    () => students.filter((s) => !s.isActive),
+    [students]
+  );
+  const defaultStudentOption = activeStudentOptions[0] ?? students[0];
+
   const [payStudentId, setPayStudentId] = useState<string>(
-    students[0] ? String(students[0].id) : ""
+    defaultStudentOption ? String(defaultStudentOption.id) : ""
   );
   const [payAmount, setPayAmount] = useState("");
   const [paySource, setPaySource] = useState<PaymentSource>("zelle");
@@ -165,6 +175,13 @@ export default function PaymentsClient({
     return sortDir === "asc" ? " ↑" : " ↓";
   }
 
+  const allVisibleCount = useMemo(
+    () =>
+      studentRows.filter((row) => row.isActive || row.hasActivityOrBalance)
+        .length,
+    [studentRows]
+  );
+
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = studentRows.filter((row) => {
@@ -173,6 +190,9 @@ export default function PaymentsClient({
       if (statusFilter === "overpaid" && row.status !== "overpaid") return false;
       if (statusFilter === "settled") {
         if (!row.hasActivityOrBalance || row.status !== "settled") return false;
+      }
+      if (statusFilter === "all" && !row.isActive && !row.hasActivityOrBalance) {
+        return false;
       }
       if (q && !row.studentName.toLowerCase().includes(q)) return false;
       return true;
@@ -247,7 +267,7 @@ export default function PaymentsClient({
           : ""
       );
     } else {
-      setPayStudentId(students[0] ? String(students[0].id) : "");
+      setPayStudentId(defaultStudentOption ? String(defaultStudentOption.id) : "");
       setPayAmount("");
     }
     setPaySource("zelle");
@@ -498,7 +518,7 @@ export default function PaymentsClient({
                 ["owes", "Owes", kpis.owesCount],
                 ["overpaid", "Overpaid", kpis.overpaidCount],
                 ["settled", "Settled", kpis.settledActiveCount],
-                ["all", "All", studentRows.length],
+                ["all", "All", allVisibleCount],
               ] as const
             ).map(([key, label, count]) => (
               <button
@@ -631,6 +651,14 @@ export default function PaymentsClient({
                       <strong className="student-link">
                         {row.studentName}
                       </strong>
+                      {!row.isActive && (
+                        <span
+                          className="badge badge-neutral badge-compact"
+                          style={{ marginLeft: 6 }}
+                        >
+                          Inactive
+                        </span>
+                      )}
                     </td>
                     <td className="text-right tabular">
                       {row.priorBalance > 0 ? (
@@ -1116,11 +1144,32 @@ export default function PaymentsClient({
                       onChange={(e) => setPayStudentId(e.target.value)}
                     >
                       <option value="">Select a student…</option>
-                      {students.map((st) => (
-                        <option key={st.id} value={String(st.id)}>
-                          {st.name}
-                        </option>
-                      ))}
+                      {inactiveStudentOptions.length > 0 ? (
+                        <>
+                          {activeStudentOptions.length > 0 && (
+                            <optgroup label="Active Students">
+                              {activeStudentOptions.map((st) => (
+                                <option key={st.id} value={String(st.id)}>
+                                  {st.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          <optgroup label="Inactive Students">
+                            {inactiveStudentOptions.map((st) => (
+                              <option key={st.id} value={String(st.id)}>
+                                {st.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        </>
+                      ) : (
+                        students.map((st) => (
+                          <option key={st.id} value={String(st.id)}>
+                            {st.name}
+                          </option>
+                        ))
+                      )}
                     </select>
                   </div>
 

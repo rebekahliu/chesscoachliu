@@ -1,3 +1,4 @@
+import { getCurrentPacificTime } from "./pacific-time";
 import type { RatingSyncResultDto } from "./types";
 
 const DEFAULT_USCF_API_BASE_URL = "https://ratings-api.uschess.org";
@@ -52,6 +53,23 @@ interface RawSupplementItem {
 }
 
 interface RawSupplementsResponse {
+  items?: unknown;
+}
+
+interface RawSectionRatingRecord {
+  ratingSource?: unknown;
+  ratingSystem?: unknown;
+  postRating?: unknown;
+  postProvisionalGameCount?: unknown;
+}
+
+interface RawMemberSectionItem {
+  endDate?: unknown;
+  startDate?: unknown;
+  ratingRecords?: unknown;
+}
+
+interface RawMemberSectionsResponse {
   items?: unknown;
 }
 
@@ -153,7 +171,11 @@ async function fetchJsonWithRetry(
   throw new Error("Unexpected retry loop termination.");
 }
 
-function parseCurrentRating(payload: RawMemberResponse): ParsedUscfRating | null {
+// `/api/v1/members/{id}` returns the member's currently published official rating
+// (not post-event live ratings), used as a fallback when no rated sections or supplements exist.
+function parseMemberOfficialRating(
+  payload: RawMemberResponse
+): ParsedUscfRating | null {
   if (!Array.isArray(payload.ratings)) return null;
   const entry = (payload.ratings as RawMemberRating[]).find(
     (item) =>
@@ -179,6 +201,63 @@ function parseCurrentRating(payload: RawMemberResponse): ParsedUscfRating | null
     isProvisional,
     provisionalGames,
   };
+}
+
+export function parseLatestSectionRating(
+  payload: RawMemberSectionsResponse
+): ParsedUscfRating | null {
+  if (!Array.isArray(payload.items)) return null;
+
+  const candidates: Array<{
+    dateKey: string;
+    idx: number;
+    parsed: ParsedUscfRating;
+  }> = [];
+
+  (payload.items as RawMemberSectionItem[]).forEach((item, idx) => {
+    if (!item || !Array.isArray(item.ratingRecords)) return;
+    const rec = (item.ratingRecords as RawSectionRatingRecord[]).find(
+      (entry) =>
+        entry &&
+        (isRegularRatingSystem(entry.ratingSource) ||
+          isRegularRatingSystem(entry.ratingSystem)) &&
+        typeof entry.postRating === "number" &&
+        Number.isFinite(entry.postRating)
+    );
+    if (!rec || typeof rec.postRating !== "number") return;
+
+    const dateKey = isIsoDate(item.endDate)
+      ? item.endDate
+      : isIsoDate(item.startDate)
+        ? item.startDate
+        : "";
+    const provCount =
+      typeof rec.postProvisionalGameCount === "number" &&
+      Number.isFinite(rec.postProvisionalGameCount)
+        ? Math.trunc(rec.postProvisionalGameCount)
+        : null;
+    const isProvisional = provCount !== null && provCount >= 0 && provCount < 26;
+
+    candidates.push({
+      dateKey,
+      idx,
+      parsed: {
+        rating: Math.round(rec.postRating),
+        isProvisional,
+        provisionalGames: isProvisional ? provCount : null,
+      },
+    });
+  });
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    const dateCmp = b.dateKey.localeCompare(a.dateKey);
+    if (dateCmp !== 0) return dateCmp;
+    return a.idx - b.idx;
+  });
+
+  return candidates[0].parsed;
 }
 
 function parseOfficialSupplements(
@@ -332,8 +411,11 @@ export function parseTopPlayerReports(
 }
 
 export async function fetchUscfPlayerRatings(
-  rawUscfId: string
+  rawUscfId: string,
+  options?: { includeOfficialSupplements?: boolean }
 ): Promise<UscfPlayerRatings> {
+  const includeOfficialSupplements =
+    options?.includeOfficialSupplements ?? true;
   const uscfId = rawUscfId.trim();
   if (!/^\d{5,12}$/.test(uscfId)) {
     throw new Error(`Invalid USCF ID "${uscfId}" (expected 5–12 digits).`);
@@ -370,25 +452,50 @@ export async function fetchUscfPlayerRatings(
     );
   }
   const memberPayload = (await memberRes.json()) as RawMemberResponse;
-  const current = parseCurrentRating(memberPayload);
+  const memberOfficial = parseMemberOfficialRating(memberPayload);
 
-  // Fetch monthly official rating supplements.
+  // Fetch latest rated sections for the member's real-time (post-event) Regular rating.
   await sleep(interCallDelayMs);
-  const supRes = await fetchJsonWithRetry(
-    `${baseUrl}/api/v1/members/${uscfId}/rating-supplements?Offset=0&Size=3`,
+  const sectionsRes = await fetchJsonWithRetry(
+    `${baseUrl}/api/v1/members/${uscfId}/sections?RatingSource=R&Offset=0&Size=5`,
     headers
   );
-  if (!supRes.ok) {
+  let latestSection: ParsedUscfRating | null = null;
+  if (sectionsRes.status === 404) {
+    latestSection = null;
+  } else if (!sectionsRes.ok) {
     throw new Error(
-      `USCF rating supplements lookup failed for ${uscfId} (HTTP ${supRes.status}).`
+      `USCF rated sections lookup failed for ${uscfId} (HTTP ${sectionsRes.status}).`
     );
+  } else {
+    const sectionsPayload =
+      (await sectionsRes.json()) as RawMemberSectionsResponse;
+    latestSection = parseLatestSectionRating(sectionsPayload);
   }
-  const supPayload = (await supRes.json()) as RawSupplementsResponse;
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const { activeOfficial, upcomingOfficial } = parseOfficialSupplements(
-    supPayload,
-    todayIso
-  );
+
+  // Fetch monthly official rating supplements (active students only).
+  let activeOfficial: ParsedUscfOfficialRating | null = null;
+  let upcomingOfficial: ParsedUscfOfficialRating | null = null;
+  if (includeOfficialSupplements) {
+    await sleep(interCallDelayMs);
+    const supRes = await fetchJsonWithRetry(
+      `${baseUrl}/api/v1/members/${uscfId}/rating-supplements?Offset=0&Size=3`,
+      headers
+    );
+    if (!supRes.ok) {
+      throw new Error(
+        `USCF rating supplements lookup failed for ${uscfId} (HTTP ${supRes.status}).`
+      );
+    }
+    const supPayload = (await supRes.json()) as RawSupplementsResponse;
+    const todayIso = getCurrentPacificTime().date;
+    const parsedSupplements = parseOfficialSupplements(supPayload, todayIso);
+    activeOfficial = parsedSupplements.activeOfficial;
+    upcomingOfficial = parsedSupplements.upcomingOfficial;
+  }
+
+  const current: ParsedUscfRating | null =
+    latestSection ?? upcomingOfficial ?? activeOfficial ?? memberOfficial;
 
   // Fetch monthly Top-100 player report rankings.
   await sleep(interCallDelayMs);

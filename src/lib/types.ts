@@ -99,6 +99,10 @@ export interface RefItem {
   name: string;
 }
 
+export interface StudentOptionItem extends RefItem {
+  isActive: boolean;
+}
+
 export interface RatingDto {
   id: number;
   studentId: number;
@@ -225,6 +229,7 @@ export interface StudentMonthSessionDto {
 export interface StudentMonthlyBalanceDto {
   studentId: number;
   studentName: string;
+  isActive: boolean;
   priorBalance: number;
   monthSessionCount: number;
   monthCharged: number;
@@ -282,6 +287,7 @@ export interface StudentSummaryDto {
   id: number;
   name: string;
   gender: StudentGender | null;
+  isActive: boolean;
   uscfId: string | null;
   chessComId: string | null;
   uscfSyncedAt: string | null;
@@ -308,6 +314,7 @@ export interface StudentDetailDto {
   id: number;
   name: string;
   gender: StudentGender | null;
+  isActive: boolean;
   uscfId: string | null;
   chessComId: string | null;
   uscfSyncedAt: string | null;
@@ -391,6 +398,7 @@ export interface TimeIntervalDto {
 export type CalendarEventSource = "permanent" | "rescheduled" | "irregular";
 
 export interface CalendarStudentOption extends RefItem {
+  isActive: boolean;
   classIds: number[];
 }
 

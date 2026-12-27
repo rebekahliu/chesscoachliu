@@ -27,6 +27,7 @@ import {
   localDateTimeInputToIso,
   toLocalDateTimeInputValue,
 } from "@/lib/format";
+import { getCurrentPacificTime } from "@/lib/pacific-time";
 import {
   PAYMENT_SOURCES,
   RATING_SOURCES,
@@ -81,9 +82,11 @@ export default function StudentDetailClient({
 
   // Edit profile state
   const [editingProfile, setEditingProfile] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [profileForm, setProfileForm] = useState({
     name: student.name,
     gender: (student.gender ?? "") as StudentGender | "",
+    isActive: student.isActive,
     uscfId: student.uscfId ?? "",
     chessComId: student.chessComId ?? "",
     startDate: student.startDate ?? "",
@@ -169,7 +172,7 @@ export default function StudentDetailClient({
     };
   }, [student.sessions, currentMonthKey, attendanceMode, selectedAttendanceMonth]);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getCurrentPacificTime(new Date(renderedAt)).date;
   const latestUscfCurrent =
     student.ratings.find((r) => r.source === "USCF") ?? null;
   const activeOfficials = student.ratings
@@ -203,6 +206,7 @@ export default function StudentDetailClient({
     setProfileForm({
       name: student.name,
       gender: student.gender ?? "",
+      isActive: student.isActive,
       uscfId: student.uscfId ?? "",
       chessComId: student.chessComId ?? "",
       startDate: student.startDate ?? "",
@@ -225,19 +229,23 @@ export default function StudentDetailClient({
     e.preventDefault();
     setBusy(true);
     setError(null);
+    const payload: Record<string, unknown> = {
+      name: profileForm.name.trim(),
+      gender: profileForm.gender || null,
+      isActive: profileForm.isActive,
+      uscfId: profileForm.uscfId.trim() || null,
+      startDate: profileForm.startDate || null,
+      birthday: profileForm.birthday || null,
+      classIds: profileForm.isActive ? profileForm.classIds : [],
+    };
+    if (profileForm.isActive) {
+      payload.chessComId = profileForm.chessComId.trim() || null;
+    }
     try {
       const res = await fetch(`/api/students/${student.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: profileForm.name.trim(),
-          gender: profileForm.gender || null,
-          uscfId: profileForm.uscfId.trim() || null,
-          chessComId: profileForm.chessComId.trim() || null,
-          startDate: profileForm.startDate || null,
-          birthday: profileForm.birthday || null,
-          classIds: profileForm.classIds,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -253,8 +261,39 @@ export default function StudentDetailClient({
     }
   }
 
+  async function handleToggleActive() {
+    const nextIsActive = !student.isActive;
+    if (!nextIsActive && student.classes.length > 0) {
+      const confirmed = window.confirm(
+        `Mark ${student.name} as inactive? They will be unenrolled from ${student.classes.length} class${student.classes.length === 1 ? "" : "es"} and only their current USCF rating and USCF standings will be tracked.`
+      );
+      if (!confirmed) return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/students/${student.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isActive: nextIsActive }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to update student status.");
+        return;
+      }
+      router.refresh();
+    } catch {
+      setError("Network error while updating student status.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function syncStudentRatings() {
-    if (!student.uscfId && !student.chessComId) return;
+    if (student.isActive ? !student.uscfId && !student.chessComId : !student.uscfId) {
+      return;
+    }
     setSyncingRatings(true);
     setSyncMessage(null);
     setError(null);
@@ -278,7 +317,9 @@ export default function StudentDetailClient({
       if (!result) {
         setSyncMessage({
           tone: "err",
-          text: "No USCF ID or chess.com ID found for this student.",
+          text: student.isActive
+            ? "No USCF ID or chess.com ID found for this student."
+            : "No USCF ID found for this student.",
         });
         return;
       }
@@ -291,22 +332,33 @@ export default function StudentDetailClient({
       }
       const parts: string[] = [];
       if (result.currentRating !== null) {
-        parts.push(`Live ${result.currentRating}`);
+        parts.push(
+          student.isActive
+            ? `Live ${result.currentRating}`
+            : `USCF Current ${result.currentRating}`
+        );
       }
-      if (result.officialRating !== null) {
+      if (student.isActive && result.officialRating !== null) {
         const month = formatSupplementMonth(result.officialSupplementDate);
         parts.push(
           `Official ${result.officialRating}${month ? ` (${month})` : ""}`
         );
       }
-      if (result.upcomingOfficialRating !== null) {
+      if (student.isActive && result.upcomingOfficialRating !== null) {
         const month = formatSupplementMonth(result.upcomingSupplementDate);
         parts.push(
           `Upcoming ${result.upcomingOfficialRating}${month ? ` (${month})` : ""}`
         );
       }
-      if (result.chessComRapidRating !== null) {
+      if (student.isActive && result.chessComRapidRating !== null) {
         parts.push(`chess.com Rapid ${result.chessComRapidRating}`);
+      }
+      const standingsInserted = result.standingsInserted ?? 0;
+      const standingsUpdated = result.standingsUpdated ?? 0;
+      if (standingsInserted > 0 || standingsUpdated > 0) {
+        parts.push(
+          `Standings: ${standingsInserted} new, ${standingsUpdated} updated`
+        );
       }
       const changeNote =
         result.inserted === 0 && result.updated === 0
@@ -322,7 +374,7 @@ export default function StudentDetailClient({
       }
       setSyncMessage({
         tone: "ok",
-        text: `Ratings synced (${changeNote})${parts.length ? `: ${parts.join(" · ")}` : ""}.`,
+        text: `${student.isActive ? "Ratings" : "USCF"} synced (${changeNote})${parts.length ? `: ${parts.join(" · ")}` : ""}.`,
       });
       router.refresh();
     } catch {
@@ -339,8 +391,11 @@ export default function StudentDetailClient({
     e.preventDefault();
     setBusy(true);
     setError(null);
+    const effectiveSource: RatingSource = student.isActive
+      ? ratingSource
+      : "USCF";
     const isUscf =
-      ratingSource === "USCF" || ratingSource === "USCF Official";
+      effectiveSource === "USCF" || effectiveSource === "USCF Official";
     const parsedGames =
       isUscf && ratingIsProvisional && ratingProvisionalGames.trim() !== ""
         ? Number(ratingProvisionalGames)
@@ -351,10 +406,10 @@ export default function StudentDetailClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           studentId: student.id,
-          source: ratingSource,
+          source: effectiveSource,
           rating: Number(ratingValue),
           supplementDate:
-            ratingSource === "USCF Official" && ratingSupplementDate
+            effectiveSource === "USCF Official" && ratingSupplementDate
               ? ratingSupplementDate
               : null,
           isProvisional: isUscf ? ratingIsProvisional : null,
@@ -492,6 +547,21 @@ export default function StudentDetailClient({
     }
   }
 
+  const visibleRatings = useMemo(
+    () =>
+      student.isActive
+        ? student.ratings
+        : student.ratings.filter((r) => r.source === "USCF"),
+    [student.isActive, student.ratings]
+  );
+  const effectiveRatingSource: RatingSource = student.isActive
+    ? ratingSource
+    : "USCF";
+  const hasHistoryData =
+    student.sessions.length > 0 ||
+    student.payments.length > 0 ||
+    student.currentBalance !== 0;
+
   return (
     <div>
       <div className="breadcrumb">
@@ -552,6 +622,25 @@ export default function StudentDetailClient({
                 </select>
               </div>
               <div className="form-field">
+                <label htmlFor="p-status" className="form-label">
+                  Status
+                </label>
+                <select
+                  id="p-status"
+                  className="select"
+                  value={profileForm.isActive ? "active" : "inactive"}
+                  onChange={(e) =>
+                    setProfileForm((p) => ({
+                      ...p,
+                      isActive: e.target.value === "active",
+                    }))
+                  }
+                >
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                </select>
+              </div>
+              <div className="form-field">
                 <label htmlFor="p-uscf" className="form-label">
                   USCF ID
                 </label>
@@ -564,22 +653,31 @@ export default function StudentDetailClient({
                   }
                 />
               </div>
-              <div className="form-field">
-                <label htmlFor="p-chess" className="form-label">
-                  chess.com ID
-                </label>
-                <input
-                  id="p-chess"
-                  className="input mono"
-                  value={profileForm.chessComId}
-                  onChange={(e) =>
-                    setProfileForm((p) => ({
-                      ...p,
-                      chessComId: e.target.value,
-                    }))
-                  }
-                />
-              </div>
+              {profileForm.isActive ? (
+                <div className="form-field">
+                  <label htmlFor="p-chess" className="form-label">
+                    chess.com ID
+                  </label>
+                  <input
+                    id="p-chess"
+                    className="input mono"
+                    value={profileForm.chessComId}
+                    onChange={(e) =>
+                      setProfileForm((p) => ({
+                        ...p,
+                        chessComId: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="form-field form-field-full">
+                  <p className="form-hint">
+                    Inactive students are unenrolled from classes and only track
+                    current USCF rating and USCF standings.
+                  </p>
+                </div>
+              )}
               <div className="form-field">
                 <label htmlFor="p-start" className="form-label">
                   Start Date
@@ -608,35 +706,37 @@ export default function StudentDetailClient({
                   }
                 />
               </div>
-              <div className="form-field form-field-full">
-                <span className="form-label">Enrolled Classes</span>
-                {student.allClasses.length === 0 ? (
-                  <p className="form-hint">No classes created yet.</p>
-                ) : (
-                  <div className="checkbox-grid">
-                    {student.allClasses.map((cls) => {
-                      const checked = profileForm.classIds.includes(cls.id);
-                      return (
-                        <label
-                          key={cls.id}
-                          className={`checkbox-pill${
-                            checked ? " checkbox-pill-active" : ""
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleClass(cls.id)}
-                          />
-                          <span>
-                            {cls.name} ({cls.location})
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              {profileForm.isActive && (
+                <div className="form-field form-field-full">
+                  <span className="form-label">Enrolled Classes</span>
+                  {student.allClasses.length === 0 ? (
+                    <p className="form-hint">No classes created yet.</p>
+                  ) : (
+                    <div className="checkbox-grid">
+                      {student.allClasses.map((cls) => {
+                        const checked = profileForm.classIds.includes(cls.id);
+                        return (
+                          <label
+                            key={cls.id}
+                            className={`checkbox-pill${
+                              checked ? " checkbox-pill-active" : ""
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleClass(cls.id)}
+                            />
+                            <span>
+                              {cls.name} ({cls.location})
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             <div className="form-actions">
               <button
@@ -663,7 +763,19 @@ export default function StudentDetailClient({
               }}
             >
               <div>
-                <h1 className="page-title">{student.name}</h1>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <h1 className="page-title">{student.name}</h1>
+                  {!student.isActive && (
+                    <span className="badge badge-neutral">Inactive</span>
+                  )}
+                </div>
                 <div className="profile-meta tabular">
                   <span>
                     Gender:{" "}
@@ -681,12 +793,14 @@ export default function StudentDetailClient({
                     USCF ID:{" "}
                     <strong className="mono">{student.uscfId ?? "—"}</strong>
                   </span>
-                  <span>
-                    chess.com:{" "}
-                    <strong className="mono">
-                      {student.chessComId ?? "—"}
-                    </strong>
-                  </span>
+                  {student.isActive && (
+                    <span>
+                      chess.com:{" "}
+                      <strong className="mono">
+                        {student.chessComId ?? "—"}
+                      </strong>
+                    </span>
+                  )}
                   <span>
                     Birthday:{" "}
                     <strong>
@@ -702,27 +816,46 @@ export default function StudentDetailClient({
                     <strong>{formatDateOnly(student.startDate)}</strong>
                   </span>
                 </div>
-                <div className="chips" style={{ marginTop: 12 }}>
-                  {student.classes.length > 0 ? (
-                    student.classes.map((cls) => (
-                      <span key={cls.id} className="badge badge-green">
-                        {cls.name} · {cls.type} ({cls.location})
+                {student.isActive ? (
+                  <div className="chips" style={{ marginTop: 12 }}>
+                    {student.classes.length > 0 ? (
+                      student.classes.map((cls) => (
+                        <span key={cls.id} className="badge badge-green">
+                          {cls.name} · {cls.type} ({cls.location})
+                        </span>
+                      ))
+                    ) : (
+                      <span className="badge badge-neutral">
+                        No classes assigned
                       </span>
-                    ))
-                  ) : (
-                    <span className="badge badge-neutral">
-                      No classes assigned
-                    </span>
-                  )}
-                </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="form-hint" style={{ marginTop: 10 }}>
+                    Inactive student — tracking current USCF rating and USCF
+                    standings only.
+                  </p>
+                )}
               </div>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={openEditProfile}
-              >
-                Edit Profile
-              </button>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className={
+                    student.isActive ? "btn btn-secondary" : "btn btn-primary"
+                  }
+                  disabled={busy}
+                  onClick={handleToggleActive}
+                >
+                  {student.isActive ? "Mark Inactive" : "Mark Active"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={openEditProfile}
+                >
+                  Edit Profile
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -733,12 +866,15 @@ export default function StudentDetailClient({
         <section className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Ratings</h2>
+              <h2 className="card-title">
+                {student.isActive ? "Ratings" : "USCF Rating"}
+              </h2>
               <p className="card-subtitle">
-                USCF live, monthly official supplements, and chess.com Rapid
-                history
+                {student.isActive
+                  ? "USCF live, monthly official supplements, and chess.com Rapid history"
+                  : "Current USCF rating history"}
               </p>
-              {(student.uscfId || student.chessComId) &&
+              {(student.uscfId || (student.isActive && student.chessComId)) &&
                 (() => {
                   const formatAgeAgo = (iso: string) => {
                     const age = formatCompactRelativeAge(iso, nowMs);
@@ -806,7 +942,7 @@ export default function StudentDetailClient({
                           <span>{uscfText}</span>
                         </span>
                       )}
-                      {student.chessComId && (
+                      {student.isActive && student.chessComId && (
                         <span
                           className="sync-status-note"
                           title={[
@@ -860,7 +996,7 @@ export default function StudentDetailClient({
                       .join(" · ") || undefined
                   }
                 >
-                  USCF Live:{" "}
+                  {student.isActive ? "USCF Live:" : "USCF Current:"}{" "}
                   {latestUscfCurrent
                     ? `${latestUscfCurrent.rating}${
                         formatProvisionalTag(
@@ -875,7 +1011,7 @@ export default function StudentDetailClient({
                       }`
                     : "—"}
                 </span>
-                {latestUscfOfficial && (
+                {student.isActive && latestUscfOfficial && (
                   <span
                     className="badge badge-brass"
                     title={[
@@ -900,7 +1036,7 @@ export default function StudentDetailClient({
                       : ""}
                   </span>
                 )}
-                {upcomingUscfOfficial && (
+                {student.isActive && upcomingUscfOfficial && (
                   <span
                     className="badge badge-neutral"
                     title={[
@@ -925,42 +1061,49 @@ export default function StudentDetailClient({
                       : ""}
                   </span>
                 )}
-                <span
-                  className="badge badge-info"
-                  title={
-                    [
-                      latestChessComSnapshot
-                        ? `Last changed: ${formatPacificDateTime(latestChessComSnapshot.recordedAt)}`
-                        : null,
-                      student.chessComId
-                        ? student.chessComSyncedAt
-                          ? `Last synced: ${formatPacificDateTime(student.chessComSyncedAt)}`
-                          : "Not synced yet"
-                        : null,
-                      student.chessComSyncError
-                        ? `Sync error: ${student.chessComSyncError}`
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ") || undefined
-                  }
-                >
-                  chess.com Rapid: {latestChessCom ?? "—"}
-                </span>
+                {student.isActive && (
+                  <span
+                    className="badge badge-info"
+                    title={
+                      [
+                        latestChessComSnapshot
+                          ? `Last changed: ${formatPacificDateTime(latestChessComSnapshot.recordedAt)}`
+                          : null,
+                        student.chessComId
+                          ? student.chessComSyncedAt
+                            ? `Last synced: ${formatPacificDateTime(student.chessComSyncedAt)}`
+                            : "Not synced yet"
+                          : null,
+                        student.chessComSyncError
+                          ? `Sync error: ${student.chessComSyncError}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || undefined
+                    }
+                  >
+                    chess.com Rapid: {latestChessCom ?? "—"}
+                  </span>
+                )}
               </div>
-              {(student.uscfId || student.chessComId) && (
+              {(student.uscfId || (student.isActive && student.chessComId)) && (
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={syncStudentRatings}
                   disabled={syncingRatings || busy}
                 >
-                  {syncingRatings ? "Syncing…" : "Sync Ratings"}
+                  {syncingRatings
+                    ? "Syncing…"
+                    : student.isActive
+                      ? "Sync Ratings"
+                      : "Sync USCF"}
                 </button>
               )}
             </div>
           </div>
-          {(student.uscfSyncError || student.chessComSyncError) && (
+          {(student.uscfSyncError ||
+            (student.isActive && student.chessComSyncError)) && (
             <div
               className="banner banner-err"
               style={{ margin: "12px 16px 0", flexDirection: "column", alignItems: "flex-start", gap: 4 }}
@@ -971,7 +1114,7 @@ export default function StudentDetailClient({
                   <strong>USCF sync error:</strong> {student.uscfSyncError}
                 </span>
               )}
-              {student.chessComSyncError && (
+              {student.isActive && student.chessComSyncError && (
                 <span>
                   <strong>chess.com sync error:</strong>{" "}
                   {student.chessComSyncError}
@@ -997,10 +1140,12 @@ export default function StudentDetailClient({
               </button>
             </div>
           )}
-          {student.ratings.length === 0 ? (
+          {visibleRatings.length === 0 ? (
             <div className="empty-state">
               <p className="empty-state-desc" style={{ marginBottom: 0 }}>
-                No ratings recorded yet.
+                {student.isActive
+                  ? "No ratings recorded yet."
+                  : "No current USCF ratings recorded yet."}
               </p>
             </div>
           ) : (
@@ -1015,7 +1160,7 @@ export default function StudentDetailClient({
                   </tr>
                 </thead>
                 <tbody>
-                  {student.ratings.map((r) => {
+                  {visibleRatings.map((r) => {
                     const provTag = formatProvisionalTag(
                       r.isProvisional,
                       r.provisionalGames
@@ -1030,6 +1175,10 @@ export default function StudentDetailClient({
                       r.recordedAt,
                       nowMs
                     );
+                    const isUpcomingOfficial =
+                      r.source === "USCF Official" &&
+                      r.supplementDate !== null &&
+                      r.supplementDate > todayIso;
                     return (
                       <tr key={r.id}>
                         <td>
@@ -1038,11 +1187,15 @@ export default function StudentDetailClient({
                               r.source === "USCF"
                                 ? "badge-green"
                                 : r.source === "USCF Official"
-                                  ? "badge-brass"
+                                  ? isUpcomingOfficial
+                                    ? "badge-neutral"
+                                    : "badge-brass"
                                   : "badge-info"
                             }`}
                           >
-                            {r.source}
+                            {isUpcomingOfficial
+                              ? "USCF Official (Upcoming)"
+                              : r.source}
                           </span>
                         </td>
                         <td className="tabular">
@@ -1102,26 +1255,28 @@ export default function StudentDetailClient({
             </div>
           )}
           <form className="inline-form-row" onSubmit={addRating}>
-            <div className="form-field">
-              <label htmlFor="r-source" className="form-label">
-                Source
-              </label>
-              <select
-                id="r-source"
-                className="select"
-                value={ratingSource}
-                onChange={(e) => setRatingSource(e.target.value as RatingSource)}
-              >
-                {RATING_SOURCES.map((src) => (
-                  <option key={src} value={src}>
-                    {src}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {student.isActive && (
+              <div className="form-field">
+                <label htmlFor="r-source" className="form-label">
+                  Source
+                </label>
+                <select
+                  id="r-source"
+                  className="select"
+                  value={ratingSource}
+                  onChange={(e) => setRatingSource(e.target.value as RatingSource)}
+                >
+                  {RATING_SOURCES.map((src) => (
+                    <option key={src} value={src}>
+                      {src}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="form-field">
               <label htmlFor="r-val" className="form-label">
-                Rating
+                {student.isActive ? "Rating" : "USCF Rating"}
               </label>
               <input
                 id="r-val"
@@ -1135,7 +1290,7 @@ export default function StudentDetailClient({
                 onChange={(e) => setRatingValue(e.target.value)}
               />
             </div>
-            {ratingSource === "USCF Official" && (
+            {effectiveRatingSource === "USCF Official" && (
               <div className="form-field">
                 <label htmlFor="r-supp" className="form-label">
                   Supplement Date
@@ -1149,7 +1304,8 @@ export default function StudentDetailClient({
                 />
               </div>
             )}
-            {(ratingSource === "USCF" || ratingSource === "USCF Official") && (
+            {(effectiveRatingSource === "USCF" ||
+              effectiveRatingSource === "USCF Official") && (
               <>
                 <div
                   className="form-field"
@@ -1204,7 +1360,9 @@ export default function StudentDetailClient({
         <section className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Standings</h2>
+              <h2 className="card-title">
+                {student.isActive ? "Standings" : "USCF Standings"}
+              </h2>
               <p className="card-subtitle">
                 National top 100 and category rankings
               </p>
@@ -1314,7 +1472,8 @@ export default function StudentDetailClient({
           </form>
         </section>
 
-        {/* Attendance History Card */}
+        {/* Attendance History Card (Active View) */}
+        {student.isActive && (
         <section className="card">
           <div className="card-header">
             <div>
@@ -1546,8 +1705,10 @@ export default function StudentDetailClient({
             </div>
           )}
         </section>
+        )}
 
-        {/* Payment History Card */}
+        {/* Payment History Card (Active View) */}
+        {student.isActive && (
         <section className="card">
           <div className="card-header">
             <div>
@@ -1705,7 +1866,208 @@ export default function StudentDetailClient({
             </button>
           </form>
         </section>
+        )}
       </div>
+
+      {/* Collapsed Historical Attendance & Payments for Inactive Students */}
+      {!student.isActive && hasHistoryData && (
+        <section className="card" style={{ marginTop: 20 }}>
+          <button
+            type="button"
+            className={`collapsible-header${
+              historyOpen ? " collapsible-header-open" : ""
+            }`}
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((prev) => !prev)}
+          >
+            <span className="collapsible-left">
+              <span
+                className={`collapsible-chevron${
+                  historyOpen ? " collapsible-chevron-open" : ""
+                }`}
+                aria-hidden="true"
+              >
+                ▸
+              </span>
+              <span className="card-title">
+                Historical Attendance &amp; Payments
+              </span>
+            </span>
+            <span
+              className="collapsible-meta tabular"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <span>
+                {student.sessions.length} session
+                {student.sessions.length === 1 ? "" : "s"} ·{" "}
+                {student.payments.length} payment
+                {student.payments.length === 1 ? "" : "s"}
+              </span>
+              {(() => {
+                const status = getBalanceStatus(student.currentBalance);
+                if (status === "owes") {
+                  return (
+                    <span className="badge badge-err badge-compact">
+                      Owes {formatCurrency(Math.abs(student.currentBalance))}
+                    </span>
+                  );
+                }
+                if (status === "overpaid") {
+                  return (
+                    <span className="badge badge-green badge-compact">
+                      Overpaid {formatCurrency(student.currentBalance)}
+                    </span>
+                  );
+                }
+                return null;
+              })()}
+            </span>
+          </button>
+
+          {historyOpen && (
+            <div className="collapsible-body">
+              <div className="detail-grid" style={{ marginTop: 0 }}>
+                <section className="card">
+                  <div className="card-header">
+                    <div>
+                      <h3 className="card-title">Attendance History</h3>
+                      <p className="card-subtitle tabular">
+                        {student.sessions.length} session
+                        {student.sessions.length === 1 ? "" : "s"} attended
+                      </p>
+                    </div>
+                  </div>
+                  {student.sessions.length === 0 ? (
+                    <div className="empty-state">
+                      <p className="empty-state-desc" style={{ marginBottom: 0 }}>
+                        No sessions logged for this student.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="table-wrap">
+                      <table className="table">
+                        <thead>
+                          <tr>
+                            <th>Date / Time</th>
+                            <th>Class</th>
+                            <th className="text-right">Rate</th>
+                            <th className="text-right">Duration</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {student.sessions.map((sess) => (
+                            <tr key={sess.id}>
+                              <td className="tabular">
+                                {formatDateTime(sess.datetime)}
+                              </td>
+                              <td>
+                                <strong>
+                                  {sess.className ?? sess.title ?? "Deleted class"}
+                                </strong>
+                                {sess.classLocation && (
+                                  <span className="sub-text">
+                                    {sess.classLocation}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="text-right tabular">
+                                <strong>
+                                  {formatCurrency(sess.effectiveRatePerStudent)}
+                                </strong>
+                              </td>
+                              <td className="text-right tabular">
+                                {sess.effectiveDuration
+                                  ? `${sess.effectiveDuration} min`
+                                  : "—"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+
+                <section className="card">
+                  <div className="card-header">
+                    <div>
+                      <h3 className="card-title">Payment History</h3>
+                      <p
+                        className="card-subtitle tabular"
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <span>
+                          Paid: <strong>{formatCurrency(student.totalPaid)}</strong>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          Charged:{" "}
+                          <strong>{formatCurrency(student.totalCharged)}</strong>
+                        </span>
+                      </p>
+                    </div>
+                    <Link
+                      href={`/payments?student=${student.id}`}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      Monthly Statement →
+                    </Link>
+                  </div>
+                  {student.payments.length === 0 ? (
+                    <div className="empty-state">
+                      <p className="empty-state-desc" style={{ marginBottom: 0 }}>
+                        No payments recorded.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="table-wrap">
+                      <table className="table">
+                        <thead>
+                          <tr>
+                            <th>Date / Time</th>
+                            <th>Source</th>
+                            <th className="text-right">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {student.payments.map((p) => (
+                            <tr key={p.id}>
+                              <td className="tabular">
+                                {formatDateTime(p.datetime)}
+                                {p.note && (
+                                  <span className="sub-text">{p.note}</span>
+                                )}
+                              </td>
+                              <td>
+                                <span className="badge badge-neutral">
+                                  {p.source}
+                                </span>
+                              </td>
+                              <td className="text-right tabular">
+                                <strong>{formatCurrency(p.amount)}</strong>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

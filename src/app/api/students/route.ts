@@ -51,8 +51,10 @@ export async function POST(request: Request) {
 
   try {
     const db = getDb();
-    const validClassIds = await verifyExistingClassIds(parsed.data.classIds);
-    if (validClassIds.length !== parsed.data.classIds.length) {
+    const isActive = parsed.data.isActive;
+    const requestedClassIds = isActive ? parsed.data.classIds : [];
+    const validClassIds = await verifyExistingClassIds(requestedClassIds);
+    if (validClassIds.length !== requestedClassIds.length) {
       return NextResponse.json(
         { error: "One or more selected classes do not exist." },
         { status: 400 }
@@ -65,6 +67,7 @@ export async function POST(request: Request) {
         .values({
           name: parsed.data.name,
           gender: parsed.data.gender ?? null,
+          isActive,
           uscfId: parsed.data.uscfId ?? null,
           chessComId: parsed.data.chessComId ?? null,
           startDate: parsed.data.startDate ?? null,
@@ -90,6 +93,7 @@ export async function POST(request: Request) {
           id: created.id,
           name: created.name,
           gender: created.gender,
+          isActive: created.isActive,
           uscfId: created.uscfId,
           chessComId: created.chessComId,
           uscfSyncedAt: null,

@@ -85,6 +85,13 @@
       "when": 1798356906672,
       "tag": "0011_student_rating_sync_errors",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798358368501,
+      "tag": "0012_student_is_active",
+      "breakpoints": true
     }
   ]
 }

@@ -62,6 +62,7 @@ import type {
   WeekCalendarDto,
   StudentDetailDto,
   StudentGender,
+  StudentOptionItem,
   StudentSummaryDto,
 } from "./types";
 
@@ -356,12 +357,20 @@ export async function getStudentsSummary(): Promise<{
       classSessionCount.set(c.id, 0);
     }
 
+    const activeStudentIds = new Set(
+      studentRows.filter((s) => s.isActive).map((s) => s.id)
+    );
     const classIdsByStudent = new Map<number, number[]>();
     for (const e of enrollmentRows) {
       const list = classIdsByStudent.get(e.studentId) ?? [];
       list.push(e.classId);
       classIdsByStudent.set(e.studentId, list);
-      classEnrollmentCount.set(e.classId, (classEnrollmentCount.get(e.classId) ?? 0) + 1);
+      if (activeStudentIds.has(e.studentId)) {
+        classEnrollmentCount.set(
+          e.classId,
+          (classEnrollmentCount.get(e.classId) ?? 0) + 1
+        );
+      }
     }
 
     const sessionById = new Map<number, (typeof sessionRows)[number]>();
@@ -372,7 +381,7 @@ export async function getStudentsSummary(): Promise<{
       }
     }
 
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getCurrentPacificTime().date;
     const uscfLiveByStudent = new Map<number, RatingRow[]>();
     const uscfOfficialActiveByStudent = new Map<number, RatingRow[]>();
     const upcomingUscfOfficialByStudent = new Map<number, RatingRow>();
@@ -504,26 +513,30 @@ export async function getStudentsSummary(): Promise<{
           : null;
 
       const gender = (s.gender as StudentGender | null) ?? null;
-      if (gender === "female") femaleCount++;
-      else if (gender === "male") maleCount++;
-
       const primaryUscfRating =
         latestCurrent?.rating ?? latestOfficial?.rating ?? null;
-      if (primaryUscfRating !== null) {
-        uscfRatingSum += primaryUscfRating;
-        uscfRatedCount++;
-      }
-
       const primaryUscfDelta = currentDelta ?? officialDelta;
-      if (primaryUscfDelta !== null) {
-        if (primaryUscfDelta > 0) uscfGainers++;
-        else if (primaryUscfDelta < 0) uscfDecliners++;
+
+      if (s.isActive) {
+        if (gender === "female") femaleCount++;
+        else if (gender === "male") maleCount++;
+
+        if (primaryUscfRating !== null) {
+          uscfRatingSum += primaryUscfRating;
+          uscfRatedCount++;
+        }
+
+        if (primaryUscfDelta !== null) {
+          if (primaryUscfDelta > 0) uscfGainers++;
+          else if (primaryUscfDelta < 0) uscfDecliners++;
+        }
       }
 
       return {
         id: s.id,
         name: s.name,
         gender,
+        isActive: s.isActive,
         uscfId: s.uscfId,
         chessComId: s.chessComId,
         uscfSyncedAt: s.uscfSyncedAt ? s.uscfSyncedAt.toISOString() : null,
@@ -562,7 +575,7 @@ export async function getStudentsSummary(): Promise<{
       students: studentDtos,
       classes: classDtos,
       stats: {
-        totalStudents: studentDtos.length,
+        totalStudents: activeStudentIds.size,
         femaleCount,
         maleCount,
         activeClasses: classDtos.length,
@@ -631,15 +644,26 @@ export async function getStudentDetail(id: number): Promise<{
         .from(payments)
         .where(eq(payments.studentId, id))
         .orderBy(desc(payments.datetime), desc(payments.id)),
-      db.select({ id: students.id, name: students.name }).from(students),
+      db
+        .select({
+          id: students.id,
+          name: students.name,
+          isActive: students.isActive,
+        })
+        .from(students),
     ]);
 
     const schedulesByClass = groupSchedulesByClass(scheduleRows);
 
+    const activeStudentIds = new Set(
+      allStudents.filter((st) => st.isActive).map((st) => st.id)
+    );
     const classEnrollCount = new Map<number, number>();
     const studentClassIds = new Set<number>();
     for (const e of allEnrollments) {
-      classEnrollCount.set(e.classId, (classEnrollCount.get(e.classId) ?? 0) + 1);
+      if (activeStudentIds.has(e.studentId)) {
+        classEnrollCount.set(e.classId, (classEnrollCount.get(e.classId) ?? 0) + 1);
+      }
       if (e.studentId === id) {
         studentClassIds.add(e.classId);
       }
@@ -771,6 +795,7 @@ export async function getStudentDetail(id: number): Promise<{
         id: student.id,
         name: student.name,
         gender: (student.gender as StudentGender | null) ?? null,
+        isActive: student.isActive,
         uscfId: student.uscfId,
         chessComId: student.chessComId,
         uscfSyncedAt: student.uscfSyncedAt
@@ -814,18 +839,26 @@ export async function getClassesWithEnrollment(): Promise<{
 
   try {
     const db = getDb();
-    const [classRows, scheduleRows, enrollmentRows, sessionRows] = await Promise.all([
-      db.select().from(classes).orderBy(classes.name, classes.id),
-      db.select().from(classSchedules),
-      db.select().from(studentClasses),
-      db.select({ id: sessions.id, classId: sessions.classId }).from(sessions),
-    ]);
+    const [classRows, scheduleRows, enrollmentRows, sessionRows, activeStudents] =
+      await Promise.all([
+        db.select().from(classes).orderBy(classes.name, classes.id),
+        db.select().from(classSchedules),
+        db.select().from(studentClasses),
+        db.select({ id: sessions.id, classId: sessions.classId }).from(sessions),
+        db
+          .select({ id: students.id })
+          .from(students)
+          .where(eq(students.isActive, true)),
+      ]);
 
     const schedulesByClass = groupSchedulesByClass(scheduleRows);
+    const activeStudentIds = new Set(activeStudents.map((st) => st.id));
 
     const enrollCount = new Map<number, number>();
     for (const e of enrollmentRows) {
-      enrollCount.set(e.classId, (enrollCount.get(e.classId) ?? 0) + 1);
+      if (activeStudentIds.has(e.studentId)) {
+        enrollCount.set(e.classId, (enrollCount.get(e.classId) ?? 0) + 1);
+      }
     }
 
     const sessCount = new Map<number, number>();
@@ -862,7 +895,7 @@ export async function getSessionsList(): Promise<{
   dbStatus: DatabaseStatus;
   sessions: SessionDto[];
   classes: ClassDto[];
-  students: { id: number; name: string; classIds: number[] }[];
+  students: { id: number; name: string; isActive: boolean; classIds: number[] }[];
 }> {
   if (!isDatabaseConfigured()) {
     return {
@@ -888,18 +921,27 @@ export async function getSessionsList(): Promise<{
       db.select().from(classes).orderBy(classes.name, classes.id),
       db.select().from(classSchedules),
       db
-        .select({ id: students.id, name: students.name })
+        .select({
+          id: students.id,
+          name: students.name,
+          isActive: students.isActive,
+        })
         .from(students)
         .orderBy(students.name, students.id),
       db.select().from(studentClasses),
     ]);
 
     const schedulesByClass = groupSchedulesByClass(scheduleRows);
+    const activeStudentIds = new Set(
+      studentRows.filter((st) => st.isActive).map((st) => st.id)
+    );
 
     const enrollCount = new Map<number, number>();
     const classIdsByStudent = new Map<number, number[]>();
     for (const e of enrollmentRows) {
-      enrollCount.set(e.classId, (enrollCount.get(e.classId) ?? 0) + 1);
+      if (activeStudentIds.has(e.studentId)) {
+        enrollCount.set(e.classId, (enrollCount.get(e.classId) ?? 0) + 1);
+      }
       const list = classIdsByStudent.get(e.studentId) ?? [];
       list.push(e.classId);
       classIdsByStudent.set(e.studentId, list);
@@ -994,6 +1036,7 @@ export async function getSessionsList(): Promise<{
       students: studentRows.map((st) => ({
         id: st.id,
         name: st.name,
+        isActive: st.isActive,
         classIds: classIdsByStudent.get(st.id) ?? [],
       })),
     };
@@ -1075,7 +1118,7 @@ export async function getPaymentsBookkeeping(
   dbStatus: DatabaseStatus;
   bookkeeping: PaymentsBookkeepingPayloadDto;
   payments: PaymentDto[];
-  students: RefItem[];
+  students: StudentOptionItem[];
   summary: PaymentSummaryDto;
 }> {
   const currentMonth = getCurrentYearMonthKey();
@@ -1125,7 +1168,11 @@ export async function getPaymentsBookkeeping(
     const [studentRows, classRows, sessionRows, attendanceRows, paymentRows] =
       await Promise.all([
         db
-          .select({ id: students.id, name: students.name })
+          .select({
+            id: students.id,
+            name: students.name,
+            isActive: students.isActive,
+          })
           .from(students)
           .orderBy(students.name, students.id),
         db
@@ -1352,7 +1399,11 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
           )
         ),
       db
-        .select({ id: students.id, name: students.name })
+        .select({
+          id: students.id,
+          name: students.name,
+          isActive: students.isActive,
+        })
         .from(students)
         .orderBy(students.name, students.id),
       db
@@ -1472,10 +1523,15 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
         : [];
 
     const schedulesByClass = groupSchedulesByClass(scheduleRows);
+    const activeStudentIds = new Set(
+      studentRows.filter((st) => st.isActive).map((st) => st.id)
+    );
     const enrollCount = new Map<number, number>();
     const classIdsByStudent = new Map<number, number[]>();
     for (const e of enrollmentRows) {
-      enrollCount.set(e.classId, (enrollCount.get(e.classId) ?? 0) + 1);
+      if (activeStudentIds.has(e.studentId)) {
+        enrollCount.set(e.classId, (enrollCount.get(e.classId) ?? 0) + 1);
+      }
       const list = classIdsByStudent.get(e.studentId) ?? [];
       list.push(e.classId);
       classIdsByStudent.set(e.studentId, list);
@@ -1608,6 +1664,7 @@ export async function getWeekCalendarData(weekParam?: string): Promise<{
       students: studentRows.map((st) => ({
         id: st.id,
         name: st.name,
+        isActive: st.isActive,
         classIds: classIdsByStudent.get(st.id) ?? [],
       })),
       availabilityRules: ruleRows,

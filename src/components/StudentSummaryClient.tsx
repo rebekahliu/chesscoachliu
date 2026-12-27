@@ -37,7 +37,9 @@ type SortKey =
   | "uscfLive"
   | "uscfChange"
   | "uscfOfficial"
-  | "chessCom";
+  | "chessCom"
+  | "chessComChange"
+  | "classes";
 type SortDir = "asc" | "desc";
 
 interface LatestUscfChange {
@@ -64,10 +66,32 @@ function getStudentLatestUscfChange(
   };
 }
 
+interface LatestChessComChange {
+  rating: number;
+  delta: number | null;
+  recordedAt: string;
+  recordedAtMs: number;
+}
+
+function getStudentLatestChessComChange(
+  student: StudentSummaryDto
+): LatestChessComChange | null {
+  const snap = student.latestChessCom;
+  if (!snap) return null;
+  const ms = Date.parse(snap.recordedAt);
+  if (Number.isNaN(ms)) return null;
+  return {
+    rating: snap.rating,
+    delta: snap.delta,
+    recordedAt: snap.recordedAt,
+    recordedAtMs: ms,
+  };
+}
+
 interface StudentFormState {
-  id: number | null;
   name: string;
   gender: StudentGender | "";
+  isActive: boolean;
   uscfId: string;
   chessComId: string;
   startDate: string;
@@ -76,9 +100,9 @@ interface StudentFormState {
 }
 
 const EMPTY_FORM: StudentFormState = {
-  id: null,
   name: "",
   gender: "",
+  isActive: true,
   uscfId: "",
   chessComId: "",
   startDate: "",
@@ -158,6 +182,18 @@ function getGenderRowClass(gender: StudentGender | null): string {
   return "row-gender-unset";
 }
 
+function getUscfProfileInfo(uscfId: string | null): {
+  memberId: string;
+  url: string;
+} | null {
+  const memberId = uscfId?.trim() || null;
+  if (!memberId) return null;
+  return {
+    memberId,
+    url: `https://ratings.uschess.org/player/${encodeURIComponent(memberId)}`,
+  };
+}
+
 function getSortValue(student: StudentSummaryDto, key: SortKey): string | number | null {
   switch (key) {
     case "name":
@@ -170,8 +206,16 @@ function getSortValue(student: StudentSummaryDto, key: SortKey): string | number
       return student.latestUscfOfficial?.rating ?? null;
     case "chessCom":
       return student.latestChessCom?.rating ?? null;
+    case "chessComChange":
+      return getStudentLatestChessComChange(student)?.recordedAtMs ?? null;
     case "uscfChange":
       return getStudentLatestUscfChange(student)?.recordedAtMs ?? null;
+    case "classes":
+      if (student.classes.length === 0) return null;
+      return student.classes
+        .map((c) => c.name.toLowerCase())
+        .sort((a, b) => a.localeCompare(b))
+        .join(", ");
   }
 }
 
@@ -192,6 +236,7 @@ export default function StudentSummaryClient({
     ? referenceNowMs
     : Date.parse(renderedAt);
 
+  const [statusView, setStatusView] = useState<"active" | "inactive">("active");
   const [search, setSearch] = useState("");
   const [classFilter, setClassFilter] = useState<string>("all");
   const [genderFilter, setGenderFilter] = useState<string>("all");
@@ -206,8 +251,32 @@ export default function StudentSummaryClient({
     tone: "ok" | "warn";
     message: string;
   } | null>(null);
-  const [deletingId, setDeletingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const activeStudents = useMemo(
+    () => initialStudents.filter((s) => s.isActive),
+    [initialStudents]
+  );
+  const inactiveStudents = useMemo(
+    () => initialStudents.filter((s) => !s.isActive),
+    [initialStudents]
+  );
+  const { classCountsById, unassignedActiveCount } = useMemo(() => {
+    const counts = new Map<number, number>();
+    let unassigned = 0;
+    for (const s of activeStudents) {
+      if (s.classIds.length === 0) {
+        unassigned++;
+      } else {
+        for (const cid of s.classIds) {
+          counts.set(cid, (counts.get(cid) ?? 0) + 1);
+        }
+      }
+    }
+    return { classCountsById: counts, unassignedActiveCount: unassigned };
+  }, [activeStudents]);
+  const viewStudents =
+    statusView === "active" ? activeStudents : inactiveStudents;
 
   const {
     hasAnyUscfId,
@@ -221,19 +290,21 @@ export default function StudentSummaryClient({
     let chessComMax: string | null = null;
     for (const s of initialStudents) {
       if (s.uscfId || s.uscfSyncedAt) anyUscf = true;
-      if (s.chessComId || s.chessComSyncedAt) anyChessCom = true;
       if (
         s.uscfSyncedAt &&
         (!uscfMax || Date.parse(s.uscfSyncedAt) > Date.parse(uscfMax))
       ) {
         uscfMax = s.uscfSyncedAt;
       }
-      if (
-        s.chessComSyncedAt &&
-        (!chessComMax ||
-          Date.parse(s.chessComSyncedAt) > Date.parse(chessComMax))
-      ) {
-        chessComMax = s.chessComSyncedAt;
+      if (s.isActive) {
+        if (s.chessComId || s.chessComSyncedAt) anyChessCom = true;
+        if (
+          s.chessComSyncedAt &&
+          (!chessComMax ||
+            Date.parse(s.chessComSyncedAt) > Date.parse(chessComMax))
+        ) {
+          chessComMax = s.chessComSyncedAt;
+        }
       }
     }
     return {
@@ -278,7 +349,7 @@ export default function StudentSummaryClient({
           message: s.uscfSyncError,
         });
       }
-      if (s.chessComSyncError) {
+      if (s.isActive && s.chessComSyncError) {
         items.push({
           studentId: s.id,
           studentName: s.name,
@@ -308,7 +379,7 @@ export default function StudentSummaryClient({
 
   const globalLatestUscfChange = useMemo(() => {
     let best: (LatestUscfChange & { studentName: string }) | null = null;
-    for (const s of initialStudents) {
+    for (const s of viewStudents) {
       const change = getStudentLatestUscfChange(s);
       if (!change) continue;
       if (!best || change.recordedAtMs > best.recordedAtMs) {
@@ -316,13 +387,20 @@ export default function StudentSummaryClient({
       }
     }
     return best;
-  }, [initialStudents]);
+  }, [viewStudents]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const filtered = initialStudents.filter((s) => {
-      if (classFilter !== "all" && !s.classIds.includes(Number(classFilter))) {
-        return false;
+    const filtered = viewStudents.filter((s) => {
+      if (statusView === "active") {
+        if (classFilter === "unassigned") {
+          if (s.classIds.length !== 0) return false;
+        } else if (
+          classFilter !== "all" &&
+          !s.classIds.includes(Number(classFilter))
+        ) {
+          return false;
+        }
       }
       if (genderFilter === "unset") {
         if (s.gender !== null) return false;
@@ -330,6 +408,12 @@ export default function StudentSummaryClient({
         return false;
       }
       if (!q) return true;
+      if (statusView === "inactive") {
+        return (
+          s.name.toLowerCase().includes(q) ||
+          (s.uscfId?.toLowerCase().includes(q) ?? false)
+        );
+      }
       return (
         s.name.toLowerCase().includes(q) ||
         (s.uscfId?.toLowerCase().includes(q) ?? false) ||
@@ -352,14 +436,37 @@ export default function StudentSummaryClient({
       if (cmp === 0) return a.name.localeCompare(b.name);
       return sortDir === "asc" ? cmp : -cmp;
     });
-  }, [initialStudents, search, classFilter, genderFilter, sortKey, sortDir]);
+  }, [
+    viewStudents,
+    statusView,
+    search,
+    classFilter,
+    genderFilter,
+    sortKey,
+    sortDir,
+  ]);
+
+  function switchStatusView(nextView: "active" | "inactive") {
+    setStatusView(nextView);
+    if (nextView === "inactive") {
+      setClassFilter("all");
+      if (sortKey !== "name" && sortKey !== "uscfLive") {
+        setSortKey("name");
+        setSortDir("asc");
+      }
+    }
+  }
+
+  function toggleClassFilter(value: string) {
+    setClassFilter((prev) => (prev === value ? "all" : value));
+  }
 
   function handleSort(nextKey: SortKey) {
     if (sortKey === nextKey) {
       setSortDir((d) => (d === "asc" ? "desc" : "asc"));
     } else {
       setSortKey(nextKey);
-      setSortDir(nextKey === "name" ? "asc" : "desc");
+      setSortDir(nextKey === "name" || nextKey === "classes" ? "asc" : "desc");
     }
   }
 
@@ -371,21 +478,6 @@ export default function StudentSummaryClient({
   function openAddModal() {
     setError(null);
     setForm(EMPTY_FORM);
-    setModalOpen(true);
-  }
-
-  function openEditModal(student: StudentSummaryDto) {
-    setError(null);
-    setForm({
-      id: student.id,
-      name: student.name,
-      gender: student.gender ?? "",
-      uscfId: student.uscfId ?? "",
-      chessComId: student.chessComId ?? "",
-      startDate: student.startDate ?? "",
-      birthday: student.birthday ?? "",
-      classIds: [...student.classIds],
-    });
     setModalOpen(true);
   }
 
@@ -403,22 +495,20 @@ export default function StudentSummaryClient({
     setError(null);
     setSaving(true);
 
-    const payload = {
+    const payload: Record<string, unknown> = {
       name: form.name.trim(),
       gender: form.gender || null,
+      isActive: form.isActive,
       uscfId: form.uscfId.trim() || null,
-      chessComId: form.chessComId.trim() || null,
+      chessComId: form.isActive ? form.chessComId.trim() || null : null,
       startDate: form.startDate || null,
       birthday: form.birthday || null,
-      classIds: form.classIds,
+      classIds: form.isActive ? form.classIds : [],
     };
 
     try {
-      const url =
-        form.id === null ? "/api/students" : `/api/students/${form.id}`;
-      const method = form.id === null ? "POST" : "PATCH";
-      const res = await fetch(url, {
-        method,
+      const res = await fetch("/api/students", {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
@@ -433,31 +523,6 @@ export default function StudentSummaryClient({
       setError("Network error while saving student.");
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function handleDelete(student: StudentSummaryDto) {
-    const confirmed = window.confirm(
-      `Delete ${student.name}? This will also remove their ratings, standings, attendance links, and payment records.`
-    );
-    if (!confirmed) return;
-
-    setDeletingId(student.id);
-    setError(null);
-    try {
-      const res = await fetch(`/api/students/${student.id}`, {
-        method: "DELETE",
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(data.error ?? "Failed to delete student.");
-        return;
-      }
-      router.refresh();
-    } catch {
-      setError("Network error while deleting student.");
-    } finally {
-      setDeletingId(null);
     }
   }
 
@@ -600,7 +665,7 @@ export default function StudentSummaryClient({
                       </span>
                     </span>
                   )}
-                  {hasAnyChessComId && (
+                  {statusView === "active" && hasAnyChessComId && (
                     <span
                       className="sync-status-note"
                       title={
@@ -738,6 +803,34 @@ export default function StudentSummaryClient({
       )}
 
       <div className="toolbar toolbar-compact">
+        <div className="filter-pills" role="group" aria-label="Student status filter">
+          <button
+            type="button"
+            className={`filter-pill${
+              statusView === "active" ? " filter-pill-active" : ""
+            }`}
+            aria-pressed={statusView === "active"}
+            onClick={() => switchStatusView("active")}
+          >
+            <span>Active</span>
+            <span className="filter-pill-count tabular">
+              {activeStudents.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`filter-pill${
+              statusView === "inactive" ? " filter-pill-active" : ""
+            }`}
+            aria-pressed={statusView === "inactive"}
+            onClick={() => switchStatusView("inactive")}
+          >
+            <span>Inactive</span>
+            <span className="filter-pill-count tabular">
+              {inactiveStudents.length}
+            </span>
+          </button>
+        </div>
         <div className="toolbar-grow">
           <label htmlFor="student-search" className="sr-only">
             Search students
@@ -746,29 +839,38 @@ export default function StudentSummaryClient({
             id="student-search"
             type="search"
             className="input"
-            placeholder="Search by name, USCF ID, or chess.com ID…"
+            placeholder={
+              statusView === "inactive"
+                ? "Search by name or USCF ID…"
+                : "Search by name, USCF ID, or chess.com ID…"
+            }
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-        <div style={{ minWidth: 165 }}>
-          <label htmlFor="class-filter" className="sr-only">
-            Filter by class
-          </label>
-          <select
-            id="class-filter"
-            className="select"
-            value={classFilter}
-            onChange={(e) => setClassFilter(e.target.value)}
-          >
-            <option value="all">All classes</option>
-            {classes.map((c) => (
-              <option key={c.id} value={String(c.id)}>
-                {c.name}
+        {statusView === "active" && (
+          <div style={{ minWidth: 165 }}>
+            <label htmlFor="class-filter" className="sr-only">
+              Filter by class
+            </label>
+            <select
+              id="class-filter"
+              className="select"
+              value={classFilter}
+              onChange={(e) => setClassFilter(e.target.value)}
+            >
+              <option value="all">All classes</option>
+              <option value="unassigned">
+                No class ({unassignedActiveCount})
               </option>
-            ))}
-          </select>
-        </div>
+              {classes.map((c) => (
+                <option key={c.id} value={String(c.id)}>
+                  {c.name} ({classCountsById.get(c.id) ?? 0})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <div style={{ minWidth: 138 }}>
           <label htmlFor="gender-filter" className="sr-only">
             Filter by gender
@@ -793,14 +895,18 @@ export default function StudentSummaryClient({
             <div className="empty-state-title">
               {initialStudents.length === 0
                 ? "No students yet"
-                : "No matching students"}
+                : statusView === "inactive" && inactiveStudents.length === 0
+                  ? "No inactive students"
+                  : "No matching students"}
             </div>
             <p className="empty-state-desc">
               {initialStudents.length === 0
                 ? dbReady
                   ? "Add your first student to track USCF and chess.com ratings, recent rating changes, and national standings."
                   : "Connect your Neon PostgreSQL database to start tracking students."
-                : "Try clearing your search or choosing a different class or gender filter."}
+                : statusView === "inactive" && inactiveStudents.length === 0
+                  ? "Open a student's profile and click Mark Inactive to track only their current USCF rating and USCF standings."
+                  : "Try clearing your search or choosing a different class or gender filter."}
             </p>
             {initialStudents.length === 0 && dbReady && (
               <button
@@ -811,6 +917,203 @@ export default function StudentSummaryClient({
                 + Add First Student
               </button>
             )}
+          </div>
+        ) : statusView === "inactive" ? (
+          <div className="table-wrap">
+            <table className="table table-compact">
+              <thead>
+                <tr>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
+                      onClick={() => handleSort("name")}
+                    >
+                      Student{sortIndicator("name")}
+                    </button>
+                  </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
+                      onClick={() => handleSort("uscfLive")}
+                    >
+                      USCF Current{sortIndicator("uscfLive")}
+                    </button>
+                  </th>
+                  <th>USCF Standing</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredStudents.map((student) => {
+                  const live = student.latestUscfCurrent;
+                  const uscfProfile = getUscfProfileInfo(student.uscfId);
+                  const liveProv = formatProvisionalTag(
+                    live?.isProvisional,
+                    live?.provisionalGames
+                  );
+                  const STALE_SYNC_DIFF_MS = 36 * 3_600_000;
+                  const uscfSyncFlag = (() => {
+                    if (!student.uscfId || student.uscfSyncError) return null;
+                    if (!student.uscfSyncedAt) return "unsynced" as const;
+                    if (
+                      latestUscfSyncedMs !== null &&
+                      latestUscfSyncedMs - Date.parse(student.uscfSyncedAt) >
+                        STALE_SYNC_DIFF_MS
+                    ) {
+                      return "stale" as const;
+                    }
+                    return null;
+                  })();
+
+                  const liveTooltipParts: string[] = [];
+                  if (uscfProfile) {
+                    liveTooltipParts.push(
+                      `Open USCF #${uscfProfile.memberId} on ratings.uschess.org`
+                    );
+                  }
+                  if (live) {
+                    liveTooltipParts.push(
+                      `Last changed: ${formatPacificDateTime(live.recordedAt)}`
+                    );
+                  }
+                  if (student.uscfId) {
+                    liveTooltipParts.push(
+                      student.uscfSyncedAt
+                        ? `Last synced: ${formatPacificDateTime(student.uscfSyncedAt)}`
+                        : "Not synced yet"
+                    );
+                  }
+                  if (student.uscfSyncError) {
+                    liveTooltipParts.push(
+                      `Sync error: ${student.uscfSyncError}`
+                    );
+                  }
+
+                  return (
+                    <tr
+                      key={student.id}
+                      className={getGenderRowClass(student.gender)}
+                    >
+                      <td>
+                        <Link
+                          href={`/students/${student.id}`}
+                          className="student-link"
+                          title={
+                            student.uscfId
+                              ? `USCF: ${student.uscfId}`
+                              : undefined
+                          }
+                        >
+                          {student.name}
+                        </Link>
+                      </td>
+                      <td
+                        className="tabular"
+                        title={liveTooltipParts.join(" · ") || undefined}
+                      >
+                        {live && uscfProfile ? (
+                          <a
+                            href={uscfProfile.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="rating-profile-link"
+                            aria-label={`Open ${student.name}'s USCF profile (${uscfProfile.memberId})`}
+                          >
+                            <strong>{live.rating}</strong>
+                            {liveProv && (
+                              <span className="rating-meta-tag">{liveProv}</span>
+                            )}
+                            <DeltaBadge delta={live.delta} />
+                            <ExternalLinkIcon />
+                          </a>
+                        ) : live ? (
+                          <>
+                            <strong>{live.rating}</strong>
+                            {liveProv && (
+                              <span className="rating-meta-tag">{liveProv}</span>
+                            )}
+                            <DeltaBadge delta={live.delta} />
+                          </>
+                        ) : uscfProfile ? (
+                          <a
+                            href={uscfProfile.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="rating-profile-link rating-profile-link-muted"
+                            aria-label={`Open ${student.name}'s USCF profile (${uscfProfile.memberId})`}
+                          >
+                            <span>—</span>
+                            <ExternalLinkIcon />
+                          </a>
+                        ) : (
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
+                        )}
+                        {student.uscfSyncError ? (
+                          <span
+                            className="rating-sync-err"
+                            title={student.uscfSyncError}
+                          >
+                            {formatShortSyncError(student.uscfSyncError)}
+                          </span>
+                        ) : (
+                          uscfSyncFlag && (
+                            <span
+                              className="rating-sync-warn"
+                              title={
+                                student.uscfSyncedAt
+                                  ? `USCF last synced: ${formatPacificDateTime(student.uscfSyncedAt)}`
+                                  : "USCF has not been synced yet"
+                              }
+                            >
+                              {uscfSyncFlag}
+                            </span>
+                          )
+                        )}
+                      </td>
+                      <td>
+                        {student.latestStanding ? (
+                          (() => {
+                            const standingDate =
+                              student.latestStanding.datetime.slice(0, 10);
+                            const standingMonthShort =
+                              formatCompactSupplementMonth(standingDate);
+                            const standingMonthFull =
+                              formatSupplementMonth(standingDate);
+                            return (
+                              <>
+                                <span
+                                  className="badge badge-brass badge-compact tabular"
+                                  title={
+                                    standingMonthFull ??
+                                    formatShortDate(
+                                      student.latestStanding.datetime
+                                    )
+                                  }
+                                >
+                                  #{student.latestStanding.ranking} ·{" "}
+                                  {student.latestStanding.type}
+                                </span>
+                                {standingMonthShort && (
+                                  <span
+                                    className="rating-meta-tag"
+                                    title={standingMonthFull ?? undefined}
+                                  >
+                                    {standingMonthShort}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()
+                        ) : (
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : (
           <div className="table-wrap">
@@ -848,9 +1151,10 @@ export default function StudentSummaryClient({
                     <button
                       type="button"
                       className="th-sort-btn"
+                      title="USCF Change"
                       onClick={() => handleSort("uscfChange")}
                     >
-                      USCF Change{sortIndicator("uscfChange")}
+                      Change{sortIndicator("uscfChange")}
                     </button>
                   </th>
                   <th>
@@ -871,13 +1175,32 @@ export default function StudentSummaryClient({
                       chess.com{sortIndicator("chessCom")}
                     </button>
                   </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
+                      title="chess.com Change"
+                      onClick={() => handleSort("chessComChange")}
+                    >
+                      Change{sortIndicator("chessComChange")}
+                    </button>
+                  </th>
                   <th>Standing</th>
-                  <th className="text-right">Actions</th>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
+                      onClick={() => handleSort("classes")}
+                    >
+                      Classes{sortIndicator("classes")}
+                    </button>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {filteredStudents.map((student) => {
                   const age = computeAge(student.birthday);
+                  const uscfProfile = getUscfProfileInfo(student.uscfId);
                   const live = student.latestUscfCurrent;
                   const liveProv = formatProvisionalTag(
                     live?.isProvisional,
@@ -945,6 +1268,11 @@ export default function StudentSummaryClient({
                   })();
 
                   const officialTooltipParts: string[] = [];
+                  if (uscfProfile) {
+                    officialTooltipParts.push(
+                      `Open USCF #${uscfProfile.memberId} on ratings.uschess.org`
+                    );
+                  }
                   if (officialMonthFull) {
                     officialTooltipParts.push(`Supplement: ${officialMonthFull}`);
                   }
@@ -971,8 +1299,10 @@ export default function StudentSummaryClient({
                     );
                   }
                   const liveTooltipParts: string[] = [];
-                  if (student.uscfId) {
-                    liveTooltipParts.push(`USCF ID: ${student.uscfId}`);
+                  if (uscfProfile) {
+                    liveTooltipParts.push(
+                      `Open USCF #${uscfProfile.memberId} on ratings.uschess.org`
+                    );
                   }
                   if (live) {
                     liveTooltipParts.push(
@@ -992,6 +1322,18 @@ export default function StudentSummaryClient({
                     );
                   }
                   const chessCom = student.latestChessCom;
+                  const chessComChange = getStudentLatestChessComChange(student);
+                  const chessComChangeTooltip = chessComChange
+                    ? `chess.com: ${chessComChange.rating}${
+                        chessComChange.delta !== null
+                          ? chessComChange.delta > 0
+                            ? ` (+${chessComChange.delta})`
+                            : chessComChange.delta < 0
+                              ? ` (−${Math.abs(chessComChange.delta)})`
+                              : " (0)"
+                          : ""
+                      } · ${formatPacificDateTime(chessComChange.recordedAt)}`
+                    : undefined;
                   const chessComHandle =
                     student.chessComId?.trim().replace(/^@/, "") || null;
                   const chessComUrl = chessComHandle
@@ -1062,59 +1404,61 @@ export default function StudentSummaryClient({
                         className="tabular"
                         title={liveTooltipParts.join(" · ") || undefined}
                       >
-                        {live ? (
+                        {live && uscfProfile ? (
+                          <a
+                            href={uscfProfile.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="rating-profile-link"
+                            aria-label={`Open ${student.name}'s USCF profile (${uscfProfile.memberId})`}
+                          >
+                            <strong>{live.rating}</strong>
+                            {liveProv && (
+                              <span className="rating-meta-tag">{liveProv}</span>
+                            )}
+                            <ExternalLinkIcon />
+                          </a>
+                        ) : live ? (
                           <>
                             <strong>{live.rating}</strong>
                             {liveProv && (
                               <span className="rating-meta-tag">{liveProv}</span>
                             )}
-                            {student.uscfSyncError ? (
-                              <span
-                                className="rating-sync-err"
-                                title={student.uscfSyncError}
-                              >
-                                {formatShortSyncError(student.uscfSyncError)}
-                              </span>
-                            ) : (
-                              uscfSyncFlag && (
-                                <span
-                                  className="rating-sync-warn"
-                                  title={
-                                    student.uscfSyncedAt
-                                      ? `USCF last synced: ${formatPacificDateTime(student.uscfSyncedAt)}`
-                                      : "USCF has not been synced yet"
-                                  }
-                                >
-                                  {uscfSyncFlag}
-                                </span>
-                              )
-                            )}
                           </>
+                        ) : uscfProfile ? (
+                          <a
+                            href={uscfProfile.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="rating-profile-link rating-profile-link-muted"
+                            aria-label={`Open ${student.name}'s USCF profile (${uscfProfile.memberId})`}
+                          >
+                            <span>—</span>
+                            <ExternalLinkIcon />
+                          </a>
                         ) : (
-                          <>
-                            <span style={{ color: "var(--ink-muted)" }}>—</span>
-                            {student.uscfSyncError ? (
-                              <span
-                                className="rating-sync-err"
-                                title={student.uscfSyncError}
-                              >
-                                {formatShortSyncError(student.uscfSyncError)}
-                              </span>
-                            ) : (
-                              uscfSyncFlag && (
-                                <span
-                                  className="rating-sync-warn"
-                                  title={
-                                    student.uscfSyncedAt
-                                      ? `USCF last synced: ${formatPacificDateTime(student.uscfSyncedAt)}`
-                                      : "USCF has not been synced yet"
-                                  }
-                                >
-                                  {uscfSyncFlag}
-                                </span>
-                              )
-                            )}
-                          </>
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
+                        )}
+                        {student.uscfSyncError ? (
+                          <span
+                            className="rating-sync-err"
+                            title={student.uscfSyncError}
+                          >
+                            {formatShortSyncError(student.uscfSyncError)}
+                          </span>
+                        ) : (
+                          uscfSyncFlag && (
+                            <span
+                              className="rating-sync-warn"
+                              title={
+                                student.uscfSyncedAt
+                                  ? `USCF last synced: ${formatPacificDateTime(student.uscfSyncedAt)}`
+                                  : "USCF has not been synced yet"
+                              }
+                            >
+                              {uscfSyncFlag}
+                            </span>
+                          )
                         )}
                       </td>
                       <td className="tabular" title={uscfChangeTooltip}>
@@ -1137,7 +1481,38 @@ export default function StudentSummaryClient({
                         className="tabular"
                         title={officialTooltipParts.join(" · ") || undefined}
                       >
-                        {official ? (
+                        {official && uscfProfile ? (
+                          <>
+                            <a
+                              href={uscfProfile.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="rating-profile-link"
+                              aria-label={`Open ${student.name}'s USCF profile (${uscfProfile.memberId})`}
+                            >
+                              <strong>{official.rating}</strong>
+                              {officialProv && (
+                                <span className="rating-meta-tag">
+                                  {officialProv}
+                                </span>
+                              )}
+                              <DeltaBadge delta={official.delta} />
+                              <ExternalLinkIcon />
+                            </a>
+                            {officialMonthShort && (
+                              <span className="rating-meta-tag">
+                                {officialMonthShort}
+                              </span>
+                            )}
+                            {!officialMonthShort && (
+                              <RatingAgeTag
+                                recordedAt={official.recordedAt}
+                                nowMs={nowMs}
+                                label="Recorded"
+                              />
+                            )}
+                          </>
+                        ) : official ? (
                           <>
                             <strong>{official.rating}</strong>
                             {officialProv && (
@@ -1159,6 +1534,17 @@ export default function StudentSummaryClient({
                               />
                             )}
                           </>
+                        ) : uscfProfile ? (
+                          <a
+                            href={uscfProfile.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="rating-profile-link rating-profile-link-muted"
+                            aria-label={`Open ${student.name}'s USCF profile (${uscfProfile.memberId})`}
+                          >
+                            <span>—</span>
+                            <ExternalLinkIcon />
+                          </a>
                         ) : (
                           <span style={{ color: "var(--ink-muted)" }}>—</span>
                         )}
@@ -1168,107 +1554,62 @@ export default function StudentSummaryClient({
                         title={chessComTooltipParts.join(" · ") || undefined}
                       >
                         {chessCom && chessComUrl ? (
-                          <>
-                            <a
-                              href={chessComUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="rating-profile-link"
-                              aria-label={`Open ${student.name}'s chess.com profile (${chessComHandle})`}
-                            >
-                              <strong>{chessCom.rating}</strong>
-                              <DeltaBadge delta={chessCom.delta} />
-                              <ExternalLinkIcon />
-                            </a>
-                            <RatingAgeTag
-                              recordedAt={chessCom.recordedAt}
-                              nowMs={nowMs}
-                            />
-                            {student.chessComSyncError ? (
-                              <span
-                                className="rating-sync-err"
-                                title={student.chessComSyncError}
-                              >
-                                {formatShortSyncError(student.chessComSyncError)}
-                              </span>
-                            ) : (
-                              chessComSyncFlag && (
-                                <span
-                                  className="rating-sync-warn"
-                                  title={
-                                    student.chessComSyncedAt
-                                      ? `chess.com last synced: ${formatPacificDateTime(student.chessComSyncedAt)}`
-                                      : "chess.com has not been synced yet"
-                                  }
-                                >
-                                  {chessComSyncFlag}
-                                </span>
-                              )
-                            )}
-                          </>
-                        ) : chessCom ? (
-                          <>
+                          <a
+                            href={chessComUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="rating-profile-link"
+                            aria-label={`Open ${student.name}'s chess.com profile (${chessComHandle})`}
+                          >
                             <strong>{chessCom.rating}</strong>
-                            <DeltaBadge delta={chessCom.delta} />
+                            <ExternalLinkIcon />
+                          </a>
+                        ) : chessCom ? (
+                          <strong>{chessCom.rating}</strong>
+                        ) : chessComUrl ? (
+                          <a
+                            href={chessComUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="rating-profile-link rating-profile-link-muted"
+                            aria-label={`Open ${student.name}'s chess.com profile (${chessComHandle})`}
+                          >
+                            <span>—</span>
+                            <ExternalLinkIcon />
+                          </a>
+                        ) : (
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
+                        )}
+                        {student.chessComSyncError ? (
+                          <span
+                            className="rating-sync-err"
+                            title={student.chessComSyncError}
+                          >
+                            {formatShortSyncError(student.chessComSyncError)}
+                          </span>
+                        ) : (
+                          chessComSyncFlag && (
+                            <span
+                              className="rating-sync-warn"
+                              title={
+                                student.chessComSyncedAt
+                                  ? `chess.com last synced: ${formatPacificDateTime(student.chessComSyncedAt)}`
+                                  : "chess.com has not been synced yet"
+                              }
+                            >
+                              {chessComSyncFlag}
+                            </span>
+                          )
+                        )}
+                      </td>
+                      <td className="tabular" title={chessComChangeTooltip}>
+                        {chessComChange ? (
+                          <>
+                            <DeltaBadge delta={chessComChange.delta} />
                             <RatingAgeTag
-                              recordedAt={chessCom.recordedAt}
+                              recordedAt={chessComChange.recordedAt}
                               nowMs={nowMs}
                             />
-                            {student.chessComSyncError ? (
-                              <span
-                                className="rating-sync-err"
-                                title={student.chessComSyncError}
-                              >
-                                {formatShortSyncError(student.chessComSyncError)}
-                              </span>
-                            ) : (
-                              chessComSyncFlag && (
-                                <span
-                                  className="rating-sync-warn"
-                                  title={
-                                    student.chessComSyncedAt
-                                      ? `chess.com last synced: ${formatPacificDateTime(student.chessComSyncedAt)}`
-                                      : "chess.com has not been synced yet"
-                                  }
-                                >
-                                  {chessComSyncFlag}
-                                </span>
-                              )
-                            )}
-                          </>
-                        ) : chessComUrl ? (
-                          <>
-                            <a
-                              href={chessComUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="rating-profile-link rating-profile-link-muted"
-                              aria-label={`Open ${student.name}'s chess.com profile (${chessComHandle})`}
-                            >
-                              <span>—</span>
-                              <ExternalLinkIcon />
-                            </a>
-                            {student.chessComSyncError ? (
-                              <span
-                                className="rating-sync-err"
-                                title={student.chessComSyncError}
-                              >
-                                {formatShortSyncError(student.chessComSyncError)}
-                              </span>
-                            ) : (
-                              chessComSyncFlag && (
-                                <span
-                                  className="rating-sync-warn"
-                                  title={
-                                    student.chessComSyncedAt
-                                      ? `chess.com last synced: ${formatPacificDateTime(student.chessComSyncedAt)}`
-                                      : "chess.com has not been synced yet"
-                                  }
-                                >
-                                  {chessComSyncFlag}
-                                </span>
-                              )
-                            )}
                           </>
                         ) : (
                           <span style={{ color: "var(--ink-muted)" }}>—</span>
@@ -1312,29 +1653,52 @@ export default function StudentSummaryClient({
                           <span style={{ color: "var(--ink-muted)" }}>—</span>
                         )}
                       </td>
-                      <td>
-                        <div className="table-actions">
-                          <Link
-                            href={`/students/${student.id}`}
-                            className="btn btn-secondary btn-xs"
-                          >
-                            View
-                          </Link>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-xs"
-                            onClick={() => openEditModal(student)}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-xs"
-                            disabled={deletingId === student.id}
-                            onClick={() => handleDelete(student)}
-                          >
-                            {deletingId === student.id ? "…" : "Delete"}
-                          </button>
+                      <td className="classes-cell">
+                        <div className="chips">
+                          {student.classes.length > 0 ? (
+                            [...student.classes]
+                              .sort((a, b) => a.name.localeCompare(b.name))
+                              .map((cls) => {
+                                const filterVal = String(cls.id);
+                                const isSelected = classFilter === filterVal;
+                                return (
+                                  <button
+                                    key={cls.id}
+                                    type="button"
+                                    className={`badge badge-green badge-compact class-chip-btn${
+                                      isSelected ? " class-chip-btn-active" : ""
+                                    }`}
+                                    aria-pressed={isSelected}
+                                    title={
+                                      isSelected
+                                        ? `Clear ${cls.name} filter`
+                                        : `Filter by ${cls.name}`
+                                    }
+                                    onClick={() => toggleClassFilter(filterVal)}
+                                  >
+                                    {cls.name}
+                                  </button>
+                                );
+                              })
+                          ) : (
+                            <button
+                              type="button"
+                              className={`badge badge-neutral badge-compact class-chip-btn${
+                                classFilter === "unassigned"
+                                  ? " class-chip-btn-active"
+                                  : ""
+                              }`}
+                              aria-pressed={classFilter === "unassigned"}
+                              title={
+                                classFilter === "unassigned"
+                                  ? "Clear unassigned filter"
+                                  : "Filter students with no class"
+                              }
+                              onClick={() => toggleClassFilter("unassigned")}
+                            >
+                              No class
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1356,7 +1720,7 @@ export default function StudentSummaryClient({
           <div className="modal-panel">
             <div className="modal-header">
               <h2 id="student-modal-title" className="modal-title">
-                {form.id === null ? "Add Student" : "Edit Student"}
+                Add Student
               </h2>
               <button
                 type="button"
@@ -1413,6 +1777,26 @@ export default function StudentSummaryClient({
                   </div>
 
                   <div className="form-field">
+                    <label htmlFor="s-status" className="form-label">
+                      Status
+                    </label>
+                    <select
+                      id="s-status"
+                      className="select"
+                      value={form.isActive ? "active" : "inactive"}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          isActive: e.target.value === "active",
+                        }))
+                      }
+                    >
+                      <option value="active">Active</option>
+                      <option value="inactive">Inactive</option>
+                    </select>
+                  </div>
+
+                  <div className="form-field">
                     <label htmlFor="s-uscf" className="form-label">
                       USCF ID
                     </label>
@@ -1428,24 +1812,33 @@ export default function StudentSummaryClient({
                     />
                   </div>
 
-                  <div className="form-field">
-                    <label htmlFor="s-chesscom" className="form-label">
-                      chess.com ID
-                    </label>
-                    <input
-                      id="s-chesscom"
-                      type="text"
-                      className="input mono"
-                      value={form.chessComId}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          chessComId: e.target.value,
-                        }))
-                      }
-                      placeholder="e.g. maya_chess"
-                    />
-                  </div>
+                  {form.isActive ? (
+                    <div className="form-field">
+                      <label htmlFor="s-chesscom" className="form-label">
+                        chess.com ID
+                      </label>
+                      <input
+                        id="s-chesscom"
+                        type="text"
+                        className="input mono"
+                        value={form.chessComId}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            chessComId: e.target.value,
+                          }))
+                        }
+                        placeholder="e.g. maya_chess"
+                      />
+                    </div>
+                  ) : (
+                    <div className="form-field form-field-full">
+                      <p className="form-hint">
+                        Inactive students are unenrolled from classes and only
+                        track current USCF rating and USCF standings.
+                      </p>
+                    </div>
+                  )}
 
                   <div className="form-field">
                     <label htmlFor="s-start" className="form-label">
@@ -1483,45 +1876,47 @@ export default function StudentSummaryClient({
                     />
                   </div>
 
-                  <div className="form-field form-field-full">
-                    <span className="form-label">Enrolled Classes</span>
-                    {classes.length === 0 ? (
-                      <p className="form-hint">
-                        No classes created yet. You can{" "}
-                        <Link
-                          href="/calendar#all-classes"
-                          style={{ color: "var(--accent)", textDecoration: "underline" }}
-                          onClick={() => setModalOpen(false)}
-                        >
-                          add classes
-                        </Link>{" "}
-                        later and assign this student.
-                      </p>
-                    ) : (
-                      <div className="checkbox-grid">
-                        {classes.map((cls) => {
-                          const checked = form.classIds.includes(cls.id);
-                          return (
-                            <label
-                              key={cls.id}
-                              className={`checkbox-pill${
-                                checked ? " checkbox-pill-active" : ""
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => toggleClass(cls.id)}
-                              />
-                              <span>
-                                {cls.name} ({cls.location})
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                  {form.isActive && (
+                    <div className="form-field form-field-full">
+                      <span className="form-label">Enrolled Classes</span>
+                      {classes.length === 0 ? (
+                        <p className="form-hint">
+                          No classes created yet. You can{" "}
+                          <Link
+                            href="/calendar#all-classes"
+                            style={{ color: "var(--accent)", textDecoration: "underline" }}
+                            onClick={() => setModalOpen(false)}
+                          >
+                            add classes
+                          </Link>{" "}
+                          later and assign this student.
+                        </p>
+                      ) : (
+                        <div className="checkbox-grid">
+                          {classes.map((cls) => {
+                            const checked = form.classIds.includes(cls.id);
+                            return (
+                              <label
+                                key={cls.id}
+                                className={`checkbox-pill${
+                                  checked ? " checkbox-pill-active" : ""
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleClass(cls.id)}
+                                />
+                                <span>
+                                  {cls.name} ({cls.location})
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="form-actions">
@@ -1537,11 +1932,7 @@ export default function StudentSummaryClient({
                     className="btn btn-primary"
                     disabled={saving}
                   >
-                    {saving
-                      ? "Saving…"
-                      : form.id === null
-                        ? "Create Student"
-                        : "Save Changes"}
+                    {saving ? "Saving…" : "Create Student"}
                   </button>
                 </div>
               </form>

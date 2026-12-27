@@ -172,7 +172,7 @@ export function formatShortYearMonthLabel(monthKey: string): string {
 export interface ComputeBookkeepingInput {
   selectedMonth: string;
   currentMonth?: string;
-  students: { id: number; name: string }[];
+  students: { id: number; name: string; isActive?: boolean }[];
   classes: { id: number; name: string; location: ClassLocation; duration: number }[];
   sessions: {
     id: number;
@@ -447,6 +447,7 @@ export function computeMonthlyBookkeeping(
     return {
       studentId: st.id,
       studentName: st.name,
+      isActive: st.isActive ?? true,
       priorBalance: fromCents(priorBalCents),
       monthSessionCount: sessions.length,
       monthCharged: fromCents(mCharged),

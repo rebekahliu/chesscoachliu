@@ -26,6 +26,7 @@ import {
 interface StudentOption {
   id: number;
   name: string;
+  isActive: boolean;
   classIds: number[];
 }
 
@@ -110,11 +111,29 @@ export default function SessionsClient({
     );
   }
 
+  const sessionStudentIdsSet = useMemo(() => {
+    const ids = new Set<number>();
+    for (const s of initialSessions) {
+      for (const sid of s.studentIds) {
+        ids.add(sid);
+      }
+    }
+    return ids;
+  }, [initialSessions]);
+
+  const filterableStudents = useMemo(
+    () =>
+      students.filter((st) => st.isActive || sessionStudentIdsSet.has(st.id)),
+    [students, sessionStudentIdsSet]
+  );
+
   function selectEnrolledForClass() {
     const numericId = Number(classId);
     if (!numericId) return;
     setSelectedStudentIds(
-      students.filter((s) => s.classIds.includes(numericId)).map((s) => s.id)
+      students
+        .filter((s) => s.isActive && s.classIds.includes(numericId))
+        .map((s) => s.id)
     );
   }
 
@@ -281,9 +300,10 @@ export default function SessionsClient({
             onChange={(e) => setFilterStudentId(e.target.value)}
           >
             <option value="all">All students</option>
-            {students.map((st) => (
+            {filterableStudents.map((st) => (
               <option key={st.id} value={String(st.id)}>
                 {st.name}
+                {!st.isActive ? " (inactive)" : ""}
               </option>
             ))}
           </select>
@@ -637,24 +657,31 @@ export default function SessionsClient({
                     </div>
                   </div>
                   <div className="checkbox-grid">
-                    {students.map((st) => {
-                      const checked = selectedStudentIds.includes(st.id);
-                      return (
-                        <label
-                          key={st.id}
-                          className={`checkbox-pill${
-                            checked ? " checkbox-pill-active" : ""
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleStudent(st.id)}
-                          />
-                          <span>{st.name}</span>
-                        </label>
-                      );
-                    })}
+                    {students
+                      .filter(
+                        (st) => st.isActive || selectedStudentIds.includes(st.id)
+                      )
+                      .map((st) => {
+                        const checked = selectedStudentIds.includes(st.id);
+                        return (
+                          <label
+                            key={st.id}
+                            className={`checkbox-pill${
+                              checked ? " checkbox-pill-active" : ""
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleStudent(st.id)}
+                            />
+                            <span>
+                              {st.name}
+                              {!st.isActive ? " (inactive)" : ""}
+                            </span>
+                          </label>
+                        );
+                      })}
                   </div>
                 </div>
               </div>

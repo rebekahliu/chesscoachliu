@@ -77,6 +77,7 @@ export const studentInputSchema = z.object({
     .min(1, "Name cannot be empty.")
     .max(120, "Name must be 120 characters or fewer."),
   gender: nullableGender,
+  isActive: z.boolean().optional().default(true),
   uscfId: nullableTrimmedString(40, "USCF ID"),
   chessComId: nullableTrimmedString(60, "chess.com ID"),
   startDate: isoDateString("Start date"),
@@ -93,6 +94,7 @@ export const studentPatchSchema = z
       .max(120, "Name must be 120 characters or fewer.")
       .optional(),
     gender: nullableGender,
+    isActive: z.boolean().optional(),
     uscfId: nullableTrimmedString(40, "USCF ID"),
     chessComId: nullableTrimmedString(60, "chess.com ID"),
     startDate: isoDateString("Start date"),
@@ -103,6 +105,7 @@ export const studentPatchSchema = z
     (data) =>
       data.name !== undefined ||
       data.gender !== undefined ||
+      data.isActive !== undefined ||
       data.uscfId !== undefined ||
       data.chessComId !== undefined ||
       data.startDate !== undefined ||

@@ -78,9 +78,23 @@ export async function PATCH(
     }
 
     const updated = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select({
+          isActive: students.isActive,
+          uscfId: students.uscfId,
+          chessComId: students.chessComId,
+        })
+        .from(students)
+        .where(eq(students.id, id));
+      if (!existing) {
+        return null;
+      }
+
       const updateValues: Partial<typeof students.$inferInsert> = {};
       if (parsed.data.name !== undefined) updateValues.name = parsed.data.name;
       if (parsed.data.gender !== undefined) updateValues.gender = parsed.data.gender;
+      if (parsed.data.isActive !== undefined)
+        updateValues.isActive = parsed.data.isActive;
       if (parsed.data.uscfId !== undefined) updateValues.uscfId = parsed.data.uscfId;
       if (parsed.data.chessComId !== undefined)
         updateValues.chessComId = parsed.data.chessComId;
@@ -89,34 +103,24 @@ export async function PATCH(
       if (parsed.data.birthday !== undefined)
         updateValues.birthday = parsed.data.birthday;
 
+      const nextIsActive = parsed.data.isActive ?? existing.isActive;
+      if (existing.isActive && !nextIsActive) {
+        updateValues.chessComSyncError = null;
+      }
+
       if (
-        parsed.data.uscfId !== undefined ||
-        parsed.data.chessComId !== undefined
+        parsed.data.uscfId !== undefined &&
+        parsed.data.uscfId !== existing.uscfId
       ) {
-        const [existing] = await tx
-          .select({
-            uscfId: students.uscfId,
-            chessComId: students.chessComId,
-          })
-          .from(students)
-          .where(eq(students.id, id));
-        if (!existing) {
-          return null;
-        }
-        if (
-          parsed.data.uscfId !== undefined &&
-          parsed.data.uscfId !== existing.uscfId
-        ) {
-          updateValues.uscfSyncedAt = null;
-          updateValues.uscfSyncError = null;
-        }
-        if (
-          parsed.data.chessComId !== undefined &&
-          parsed.data.chessComId !== existing.chessComId
-        ) {
-          updateValues.chessComSyncedAt = null;
-          updateValues.chessComSyncError = null;
-        }
+        updateValues.uscfSyncedAt = null;
+        updateValues.uscfSyncError = null;
+      }
+      if (
+        parsed.data.chessComId !== undefined &&
+        parsed.data.chessComId !== existing.chessComId
+      ) {
+        updateValues.chessComSyncedAt = null;
+        updateValues.chessComSyncError = null;
       }
 
       let row;
@@ -136,7 +140,9 @@ export async function PATCH(
         return null;
       }
 
-      if (validClassIds !== undefined) {
+      if (!nextIsActive) {
+        await tx.delete(studentClasses).where(eq(studentClasses.studentId, id));
+      } else if (validClassIds !== undefined) {
         await tx.delete(studentClasses).where(eq(studentClasses.studentId, id));
         if (validClassIds.length > 0) {
           await tx.insert(studentClasses).values(

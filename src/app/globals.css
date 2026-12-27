@@ -1147,6 +1147,43 @@ code {
   white-space: nowrap;
 }
 
+.table-compact td.classes-cell {
+  white-space: normal;
+  min-width: 150px;
+}
+
+.class-chip-btn {
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.2;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.class-chip-btn:hover {
+  filter: brightness(0.96);
+  border-color: var(--border-strong);
+}
+
+.badge-green.class-chip-btn:hover {
+  border-color: #9ec4b2;
+}
+
+.class-chip-btn-active.badge-green {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.class-chip-btn-active.badge-neutral {
+  background: var(--ink-secondary);
+  color: #ffffff;
+  border-color: var(--ink-secondary);
+}
+
 .btn-xs {
   height: 24px;
   padding: 0 8px;
@@ -1440,6 +1477,11 @@ code {
 
 .rating-profile-link .delta {
   margin-left: 2px;
+  text-decoration: none;
+}
+
+.rating-profile-link .rating-meta-tag {
+  margin-left: 0;
   text-decoration: none;
 }
 
