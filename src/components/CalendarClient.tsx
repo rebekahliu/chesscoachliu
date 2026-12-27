@@ -95,6 +95,13 @@ interface ToastState {
   durationMs: number;
 }
 
+interface CancelDayUndoPayload {
+  createdCancelIds: number[];
+  replacedReschedules: Record<string, unknown>[];
+  deletedIrregulars: Record<string, unknown>[];
+  createdAvailabilityOverrideId: number | null;
+}
+
 interface RuleDraft {
   dayOfWeek: number;
   startTime: string;
@@ -378,6 +385,12 @@ export default function CalendarClient({
   const [availExRepeatWeeks, setAvailExRepeatWeeks] = useState("1");
   const [availExNote, setAvailExNote] = useState("");
 
+  // Cancel all classes in a day modal state
+  const [cancelDayOpen, setCancelDayOpen] = useState(false);
+  const [cancelDayDate, setCancelDayDate] = useState(initialCalendar.todayDate);
+  const [cancelDayNote, setCancelDayNote] = useState("");
+  const [cancelDayBlockAvail, setCancelDayBlockAvail] = useState(false);
+
   // Weekly recurring availability rules modal state
   const [hoursModalOpen, setHoursModalOpen] = useState(false);
   const [rulesDraft, setRulesDraft] = useState<RuleDraft[]>([]);
@@ -563,6 +576,7 @@ export default function CalendarClient({
       setSelectedEvent(null);
       setSlotAction(null);
       setLogModalEvent(null);
+      setCancelDayOpen(false);
     };
   }, []);
 
@@ -954,6 +968,15 @@ export default function CalendarClient({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [logModalEvent]);
 
+  useEffect(() => {
+    if (!cancelDayOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setCancelDayOpen(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cancelDayOpen]);
+
   function openIrregularModal(defaults?: {
     date?: string;
     startTime?: string;
@@ -1008,6 +1031,134 @@ export default function CalendarClient({
     setAvailExRepeatWeeks("1");
     setAvailExNote("");
     setAvailExOpen(true);
+  }
+
+  function openCancelDayModal(date?: string) {
+    setError(null);
+    setSelectedEvent(null);
+    setSlotAction(null);
+    setCancelDayDate(
+      date ?? (isNowInWeek ? nowPacific.date : calendar.weekStart)
+    );
+    setCancelDayNote("");
+    setCancelDayBlockAvail(false);
+    setCancelDayOpen(true);
+  }
+
+  async function handleUndoCancelDay(
+    undo: CancelDayUndoPayload,
+    date: string
+  ) {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/schedule-overrides/cancel-day", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(undo),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to undo day cancellation.");
+        return;
+      }
+      showToast(`Restored classes for ${formatIsoDateShort(date)}`);
+      await refreshCurrentWeek();
+    } catch {
+      setError("Network error while undoing day cancellation.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSubmitCancelDay(e: React.FormEvent) {
+    e.preventDefault();
+    if (!cancelDayDate) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const targetDate = cancelDayDate;
+      const blockedDay = cancelDayBlockAvail;
+      const res = await fetch("/api/schedule-overrides/cancel-day", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date: targetDate,
+          note: cancelDayNote.trim() || null,
+          blockAvailability: blockedDay,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to cancel classes for the day.");
+        return;
+      }
+      const cancelledCount = Number(data.cancelledCount ?? 0);
+      const skippedLoggedCount = Number(data.skippedLoggedCount ?? 0);
+      const undoPayload = data.undo as CancelDayUndoPayload | undefined;
+      const parts: string[] = [];
+      if (cancelledCount > 0) {
+        parts.push(
+          `Cancelled ${cancelledCount} class${cancelledCount === 1 ? "" : "es"} on ${formatIsoDateShort(targetDate)}`
+        );
+      } else {
+        parts.push(`No unlogged classes cancelled on ${formatIsoDateShort(targetDate)}`);
+      }
+      if (blockedDay) parts.push("day marked unavailable");
+      if (skippedLoggedCount > 0) {
+        parts.push(
+          `${skippedLoggedCount} logged kept`
+        );
+      }
+      const canUndo =
+        Boolean(undoPayload) &&
+        (undoPayload!.createdCancelIds.length > 0 ||
+          undoPayload!.replacedReschedules.length > 0 ||
+          undoPayload!.deletedIrregulars.length > 0 ||
+          undoPayload!.createdAvailabilityOverrideId !== null);
+      setCancelDayOpen(false);
+      setSubmitting(false);
+      showToast(
+        parts.join(" · "),
+        canUndo && undoPayload
+          ? {
+              undoLabel: "Undo",
+              onUndo: () => handleUndoCancelDay(undoPayload, targetDate),
+            }
+          : undefined
+      );
+      await refreshCurrentWeek();
+    } catch {
+      setError("Network error while cancelling day's classes.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRestoreCancelledDay(date: string) {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/schedule-overrides/cancel-day?date=${encodeURIComponent(date)}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Failed to restore cancelled classes.");
+        return;
+      }
+      const restoredCount = Number(data.restoredCount ?? 0);
+      setCancelDayOpen(false);
+      showToast(
+        `Restored ${restoredCount} cancelled class${restoredCount === 1 ? "" : "es"} on ${formatIsoDateShort(date)}`
+      );
+      await refreshCurrentWeek();
+    } catch {
+      setError("Network error while restoring cancelled classes.");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function openWeeklyHoursModal() {
@@ -2287,6 +2438,12 @@ export default function CalendarClient({
               </div>
               {calendar.days.map((day) => {
                 const count = (positionedByDate.get(day.date) ?? []).length;
+                const cancellableCount = day.events.filter(
+                  (ev) => ev.loggedSession === null
+                ).length;
+                const cancelledCount = day.ghostEvents.filter(
+                  (g) => g.kind === "cancelled"
+                ).length;
                 return (
                   <div
                     key={day.date}
@@ -2300,9 +2457,46 @@ export default function CalendarClient({
                         {day.dateLabel}
                       </span>
                     </div>
-                    {count > 0 && (
-                      <span className="week-day-count tabular">{count}</span>
-                    )}
+                    <div className="cal-day-head-right">
+                      {count > 0 && (
+                        <span className="week-day-count tabular">{count}</span>
+                      )}
+                      {dbReady && cancelledCount > 0 && (
+                        <button
+                          type="button"
+                          className="cal-day-restore-btn tabular"
+                          disabled={submitting}
+                          title={`${cancelledCount} cancelled on ${day.shortDay} ${day.dateLabel} — click to restore or manage`}
+                          aria-label={`Manage ${cancelledCount} cancelled classes on ${day.shortDay} ${day.dateLabel}`}
+                          onClick={() => openCancelDayModal(day.date)}
+                        >
+                          ↺ {cancelledCount}
+                        </button>
+                      )}
+                      {dbReady && cancellableCount > 0 && (
+                        <button
+                          type="button"
+                          className="cal-day-cancel-btn"
+                          disabled={submitting}
+                          title={`Cancel all ${cancellableCount} classes on ${day.shortDay} ${day.dateLabel}`}
+                          aria-label={`Cancel all classes on ${day.shortDay} ${day.dateLabel}`}
+                          onClick={() => openCancelDayModal(day.date)}
+                        >
+                          <svg
+                            width="10"
+                            height="10"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M4 4l8 8M12 4l-8 8" />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -4836,6 +5030,234 @@ export default function CalendarClient({
           </div>
         </div>
       )}
+
+      {/* Cancel All Classes on a Day Modal */}
+      {cancelDayOpen &&
+        (() => {
+          const selectedDayData =
+            calendar.days.find((d) => d.date === cancelDayDate) ?? null;
+          const previewCancellable = selectedDayData
+            ? selectedDayData.events.filter((ev) => ev.loggedSession === null)
+            : [];
+          const previewLogged = selectedDayData
+            ? selectedDayData.events.filter((ev) => ev.loggedSession !== null)
+            : [];
+          const previewCancelled = selectedDayData
+            ? selectedDayData.ghostEvents.filter((g) => g.kind === "cancelled")
+            : [];
+          const submitDisabled =
+            !dbReady ||
+            submitting ||
+            !cancelDayDate ||
+            (selectedDayData !== null &&
+              previewCancellable.length === 0 &&
+              !cancelDayBlockAvail);
+
+          return (
+            <div
+              className="modal-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="cancel-day-modal-title"
+              onClick={() => setCancelDayOpen(false)}
+            >
+              <div
+                className="modal-panel"
+                style={{ maxWidth: 500 }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="modal-header">
+                  <div>
+                    <h2 id="cancel-day-modal-title" className="modal-title">
+                      Cancel All Classes on a Day
+                    </h2>
+                    <div className="sub-text">
+                      Cancel every unlogged class on the selected date in one step.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setCancelDayOpen(false)}
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="modal-body section-stack">
+                  <form
+                    onSubmit={handleSubmitCancelDay}
+                    className="section-stack"
+                  >
+                    <div className="form-field">
+                      <label htmlFor="cancel-day-date" className="form-label">
+                        Date ({calendar.timezoneAbbr}) *
+                      </label>
+                      <input
+                        id="cancel-day-date"
+                        type="date"
+                        required
+                        className="input tabular"
+                        value={cancelDayDate}
+                        onChange={(e) => setCancelDayDate(e.target.value)}
+                      />
+                    </div>
+
+                    {selectedDayData ? (
+                      <div className="cal-cancel-day-preview">
+                        <div className="week-unscheduled-label">
+                          {formatIsoDateWithWeekday(cancelDayDate)} ·{" "}
+                          {previewCancellable.length} unlogged class
+                          {previewCancellable.length === 1 ? "" : "es"}
+                        </div>
+                        {previewCancellable.length === 0 ? (
+                          <p className="sub-text" style={{ margin: 0 }}>
+                            No unlogged classes scheduled on this day.
+                          </p>
+                        ) : (
+                          <div className="cal-cancel-day-list">
+                            {previewCancellable.map((ev) => (
+                              <div key={ev.key} className="cal-cancel-day-item">
+                                <span className="tabular sub-text">
+                                  {formatTime12h(ev.startTime)}
+                                </span>
+                                <strong>{ev.title}</strong>
+                                {ev.source === "irregular" && (
+                                  <span className="badge badge-neutral">
+                                    irregular
+                                  </span>
+                                )}
+                                {ev.source === "rescheduled" && (
+                                  <span className="badge badge-brass">
+                                    moved
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {previewLogged.length > 0 && (
+                          <p
+                            className="form-hint"
+                            style={{ margin: "6px 0 0" }}
+                          >
+                            {previewLogged.length} already-logged session
+                            {previewLogged.length === 1 ? "" : "s"} will be
+                            kept untouched.
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="form-hint" style={{ margin: 0 }}>
+                        All unlogged classes scheduled on{" "}
+                        <strong>
+                          {formatIsoDateWithWeekday(cancelDayDate)}
+                        </strong>{" "}
+                        will be cancelled (already-logged sessions will be
+                        kept).
+                      </p>
+                    )}
+
+                    <div className="form-field">
+                      <label htmlFor="cancel-day-note" className="form-label">
+                        Note (optional)
+                      </label>
+                      <input
+                        id="cancel-day-note"
+                        type="text"
+                        className="input"
+                        placeholder="e.g. Holiday, travel, sick day"
+                        value={cancelDayNote}
+                        onChange={(e) => setCancelDayNote(e.target.value)}
+                      />
+                    </div>
+
+                    <label className="cal-cancel-day-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={cancelDayBlockAvail}
+                        onChange={(e) =>
+                          setCancelDayBlockAvail(e.target.checked)
+                        }
+                      />
+                      <span>
+                        Also mark this entire day unavailable (blocks open
+                        coaching hours)
+                      </span>
+                    </label>
+
+                    <div className="form-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => setCancelDayOpen(false)}
+                      >
+                        Close
+                      </button>
+                      <button
+                        type="submit"
+                        className="btn btn-danger"
+                        disabled={submitDisabled}
+                      >
+                        {submitting
+                          ? "Cancelling…"
+                          : selectedDayData
+                            ? previewCancellable.length > 0
+                              ? `Cancel All ${previewCancellable.length} Class${previewCancellable.length === 1 ? "" : "es"}`
+                              : "Block Day Unavailable"
+                            : "Cancel Day's Classes"}
+                      </button>
+                    </div>
+                  </form>
+
+                  {previewCancelled.length > 0 && (
+                    <div className="cal-ex-list-wrap">
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          flexWrap: "wrap",
+                          marginBottom: 8,
+                        }}
+                      >
+                        <div className="week-unscheduled-label" style={{ margin: 0 }}>
+                          Cancelled on {formatIsoDateShort(cancelDayDate)} (
+                          {previewCancelled.length})
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={submitting}
+                          onClick={() =>
+                            void handleRestoreCancelledDay(cancelDayDate)
+                          }
+                        >
+                          Restore All {previewCancelled.length} Cancelled
+                        </button>
+                      </div>
+                      <div className="cal-cancel-day-list">
+                        {previewCancelled.map((g) => (
+                          <div key={g.key} className="cal-cancel-day-item">
+                            <span className="tabular sub-text">
+                              {formatTime12h(g.startTime)}
+                            </span>
+                            <span style={{ textDecoration: "line-through" }}>
+                              {g.className}
+                            </span>
+                            {g.note && (
+                              <span className="sub-text">· {g.note}</span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 }
