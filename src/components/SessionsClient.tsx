@@ -2,9 +2,16 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import DbBanner from "@/components/DbBanner";
-import { getEffectiveSessionRate, getTieredSessionRate } from "@/lib/billing";
+import {
+  formatShortYearMonthLabel,
+  formatYearMonthLabel,
+  getEffectiveSessionRate,
+  getTieredSessionRate,
+  shiftYearMonthKey,
+  toYearMonthKey,
+} from "@/lib/billing";
 import { resolveClassRosterOnDate } from "@/lib/enrollments";
 import {
   formatClassSchedulesSummary,
@@ -40,6 +47,9 @@ interface Props {
   classes: ClassDto[];
   students: StudentOption[];
   enrollmentOverrides: EnrollmentOverrideDto[];
+  currentMonth: string;
+  initialViewMode?: "month" | "all";
+  initialSelectedMonth?: string;
 }
 
 export default function SessionsClient({
@@ -48,6 +58,9 @@ export default function SessionsClient({
   classes,
   students,
   enrollmentOverrides,
+  currentMonth,
+  initialViewMode = "month",
+  initialSelectedMonth,
 }: Props) {
   const router = useRouter();
   const dbReady = dbStatus.status === "connected";
@@ -62,6 +75,12 @@ export default function SessionsClient({
 
   const [filterClassId, setFilterClassId] = useState("all");
   const [filterStudentId, setFilterStudentId] = useState("all");
+  const [viewMode, setViewMode] = useState<"month" | "all">(initialViewMode);
+  const [selectedMonth, setSelectedMonth] = useState<string>(
+    initialSelectedMonth ?? currentMonth
+  );
+  const monthRailRef = useRef<HTMLDivElement | null>(null);
+  const hasScrolledRailRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -85,8 +104,25 @@ export default function SessionsClient({
     duration
   );
 
-  const filteredSessions = useMemo(() => {
-    return initialSessions.filter((s) => {
+  const sessionsWithMonth = useMemo(
+    () =>
+      initialSessions.map((session) => ({
+        session,
+        monthKey: toYearMonthKey(session.datetime),
+      })),
+    [initialSessions]
+  );
+
+  const maxMonth = useMemo(() => {
+    let max = currentMonth;
+    for (const item of sessionsWithMonth) {
+      if (item.monthKey > max) max = item.monthKey;
+    }
+    return max;
+  }, [sessionsWithMonth, currentMonth]);
+
+  const attributeFilteredSessions = useMemo(() => {
+    return sessionsWithMonth.filter(({ session: s }) => {
       if (filterClassId !== "all" && s.classId !== Number(filterClassId)) {
         return false;
       }
@@ -98,7 +134,137 @@ export default function SessionsClient({
       }
       return true;
     });
-  }, [initialSessions, filterClassId, filterStudentId]);
+  }, [sessionsWithMonth, filterClassId, filterStudentId]);
+
+  const {
+    monthPills,
+    visibleSessions,
+    earlierMonthWithSessions,
+    laterMonthWithSessions,
+    visibleTotalBilled,
+  } = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of attributeFilteredSessions) {
+      counts.set(item.monthKey, (counts.get(item.monthKey) ?? 0) + 1);
+    }
+
+    const pillKeys = new Set<string>(counts.keys());
+    pillKeys.add(currentMonth);
+    if (viewMode === "month") {
+      pillKeys.add(selectedMonth);
+    }
+
+    const pills = Array.from(pillKeys)
+      .sort((a, b) => a.localeCompare(b))
+      .map((monthKey) => ({
+        monthKey,
+        count: counts.get(monthKey) ?? 0,
+      }));
+
+    const visible =
+      viewMode === "all"
+        ? attributeFilteredSessions.map((item) => item.session)
+        : attributeFilteredSessions
+            .filter((item) => item.monthKey === selectedMonth)
+            .map((item) => item.session);
+
+    let earlier: string | null = null;
+    let later: string | null = null;
+    for (const [key, count] of counts.entries()) {
+      if (count <= 0) continue;
+      if (key < selectedMonth && (earlier === null || key > earlier)) {
+        earlier = key;
+      }
+      if (key > selectedMonth && (later === null || key < later)) {
+        later = key;
+      }
+    }
+
+    let billedCents = 0;
+    for (const s of visible) {
+      billedCents +=
+        Math.round(s.effectiveRatePerStudent * 100) * s.students.length;
+    }
+
+    return {
+      monthPills: pills,
+      visibleSessions: visible,
+      earlierMonthWithSessions: earlier,
+      laterMonthWithSessions: later,
+      visibleTotalBilled: billedCents / 100,
+    };
+  }, [attributeFilteredSessions, currentMonth, selectedMonth, viewMode]);
+
+  function syncUrlMonth(nextMode: "month" | "all", nextMonth: string) {
+    const nextUrl =
+      nextMode === "all"
+        ? "/sessions?month=all"
+        : nextMonth !== currentMonth
+          ? `/sessions?month=${nextMonth}`
+          : "/sessions";
+    window.history.replaceState(null, "", nextUrl);
+  }
+
+  function selectMonth(monthKey: string) {
+    setSelectedMonth(monthKey);
+    setViewMode("month");
+    syncUrlMonth("month", monthKey);
+  }
+
+  function selectAll() {
+    setViewMode("all");
+    syncUrlMonth("all", selectedMonth);
+  }
+
+  function toggleViewAll() {
+    if (viewMode === "all") {
+      selectMonth(selectedMonth);
+    } else {
+      selectAll();
+    }
+  }
+
+  function handlePrevMonth() {
+    if (viewMode === "all") {
+      selectMonth(shiftYearMonthKey(currentMonth, -1));
+    } else {
+      selectMonth(shiftYearMonthKey(selectedMonth, -1));
+    }
+  }
+
+  function handleNextMonth() {
+    if (viewMode === "all") {
+      selectMonth(currentMonth);
+    } else if (selectedMonth < maxMonth) {
+      selectMonth(shiftYearMonthKey(selectedMonth, 1));
+    }
+  }
+
+  useEffect(() => {
+    if (viewMode !== "month") return;
+    const rail = monthRailRef.current;
+    if (!rail) return;
+    const activePill = rail.querySelector<HTMLElement>(
+      `[data-month-key="${selectedMonth}"]`
+    );
+    if (!activePill) return;
+    const railRect = rail.getBoundingClientRect();
+    const pillRect = activePill.getBoundingClientRect();
+    const padding = 12;
+    let delta = 0;
+    if (pillRect.left < railRect.left + padding) {
+      delta = pillRect.left - (railRect.left + padding);
+    } else if (pillRect.right > railRect.right - padding) {
+      delta = pillRect.right - (railRect.right - padding);
+    }
+    if (delta !== 0) {
+      rail.scrollBy({
+        left: delta,
+        behavior: hasScrolledRailRef.current ? "smooth" : "auto",
+      });
+    }
+    hasScrolledRailRef.current = true;
+  }, [selectedMonth, viewMode, monthPills.length]);
 
   useEffect(() => {
     if (!editingSession) return;
@@ -282,8 +448,8 @@ export default function SessionsClient({
         <div>
           <h1 className="page-title">Sessions</h1>
           <p className="page-subtitle">
-            Review logged coaching sessions, edit attendance or rates, or remove
-            entries. Log new sessions from the Calendar.
+            Review logged coaching sessions by month, edit attendance or rates,
+            or remove entries. Log new sessions from the Calendar.
           </p>
         </div>
         <Link href="/calendar" className="btn btn-primary btn-sm">
@@ -348,26 +514,185 @@ export default function SessionsClient({
             ))}
           </select>
         </div>
+
+        <div className="month-controls sessions-month-controls">
+          <div className="month-switcher">
+            <button
+              type="button"
+              className="month-switcher-btn"
+              aria-label="Previous month"
+              title="Previous month"
+              onClick={handlePrevMonth}
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              className={`month-switcher-label sessions-month-label tabular${
+                viewMode === "month" ? " month-switcher-label-active" : ""
+              }`}
+              aria-pressed={viewMode === "month"}
+              onClick={() => selectMonth(selectedMonth)}
+            >
+              {formatYearMonthLabel(selectedMonth)}
+            </button>
+            <button
+              type="button"
+              className="month-switcher-btn"
+              aria-label="Next month"
+              title="Next month"
+              disabled={viewMode === "month" && selectedMonth >= maxMonth}
+              onClick={handleNextMonth}
+            >
+              ›
+            </button>
+          </div>
+          {viewMode === "month" && selectedMonth !== currentMonth && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => selectMonth(currentMonth)}
+            >
+              This Month
+            </button>
+          )}
+          <button
+            type="button"
+            className={`filter-pill sessions-view-all-pill${
+              viewMode === "all" ? " filter-pill-active" : ""
+            }`}
+            aria-pressed={viewMode === "all"}
+            onClick={toggleViewAll}
+          >
+            <span>View All</span>
+            <span className="filter-pill-count tabular">
+              {attributeFilteredSessions.length}
+            </span>
+          </button>
+        </div>
       </div>
 
       <section className="card">
         <div className="card-header">
-          <h2 className="card-title">Session Log</h2>
+          <h2 className="card-title">
+            {viewMode === "all"
+              ? "All Sessions"
+              : formatYearMonthLabel(selectedMonth)}
+          </h2>
           <span className="card-subtitle tabular">
-            {filteredSessions.length} session
-            {filteredSessions.length === 1 ? "" : "s"}
+            {visibleSessions.length} session
+            {visibleSessions.length === 1 ? "" : "s"}
+            {viewMode === "month" &&
+            attributeFilteredSessions.length > 0 &&
+            attributeFilteredSessions.length !== visibleSessions.length
+              ? ` · ${attributeFilteredSessions.length} total`
+              : ""}
+            {visibleTotalBilled > 0
+              ? ` · ${formatCurrency(visibleTotalBilled)}`
+              : ""}
           </span>
         </div>
-        {filteredSessions.length === 0 ? (
-          <div className="empty-state">
-            <div className="empty-state-title">No sessions logged</div>
-            <p className="empty-state-desc">
-              Log completed sessions directly from the Weekly Calendar.
-            </p>
-            <Link href="/calendar" className="btn btn-primary btn-sm">
-              Go to Calendar →
-            </Link>
+        {initialSessions.length > 0 && monthPills.length > 1 && (
+          <div
+            className="sessions-month-strip"
+            role="navigation"
+            aria-label="Browse sessions by month"
+          >
+            <div className="sessions-month-rail" ref={monthRailRef}>
+              {monthPills.map((m) => {
+                const isActive =
+                  viewMode === "month" && selectedMonth === m.monthKey;
+                return (
+                  <button
+                    key={m.monthKey}
+                    type="button"
+                    data-month-key={m.monthKey}
+                    className={`filter-pill sessions-month-pill${
+                      isActive ? " filter-pill-active" : ""
+                    }${m.count === 0 ? " sessions-month-pill-empty" : ""}`}
+                    aria-pressed={isActive}
+                    onClick={() => selectMonth(m.monthKey)}
+                  >
+                    <span>{formatShortYearMonthLabel(m.monthKey)}</span>
+                    <span className="filter-pill-count tabular">{m.count}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
+        )}
+        {visibleSessions.length === 0 ? (
+          initialSessions.length === 0 ? (
+            <div className="empty-state">
+              <div className="empty-state-title">No sessions logged</div>
+              <p className="empty-state-desc">
+                Log completed sessions directly from the Weekly Calendar.
+              </p>
+              <Link href="/calendar" className="btn btn-primary btn-sm">
+                Go to Calendar →
+              </Link>
+            </div>
+          ) : attributeFilteredSessions.length === 0 ? (
+            <div className="empty-state">
+              <div className="empty-state-title">No matching sessions</div>
+              <p className="empty-state-desc">
+                No sessions match the current class and student filters.
+              </p>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setFilterClassId("all");
+                  setFilterStudentId("all");
+                }}
+              >
+                Clear filters
+              </button>
+            </div>
+          ) : (
+            <div className="empty-state">
+              <div className="empty-state-title">
+                No sessions in {formatYearMonthLabel(selectedMonth)}
+              </div>
+              <p className="empty-state-desc">
+                Switch to another month or view all logged sessions.
+              </p>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "center",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                {earlierMonthWithSessions ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => selectMonth(earlierMonthWithSessions)}
+                  >
+                    Jump to{" "}
+                    {formatShortYearMonthLabel(earlierMonthWithSessions)}
+                  </button>
+                ) : laterMonthWithSessions ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => selectMonth(laterMonthWithSessions)}
+                  >
+                    Jump to {formatShortYearMonthLabel(laterMonthWithSessions)}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={selectAll}
+                >
+                  View All ({attributeFilteredSessions.length})
+                </button>
+              </div>
+            </div>
+          )
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -382,7 +707,7 @@ export default function SessionsClient({
                 </tr>
               </thead>
               <tbody>
-                {filteredSessions.map((sess) => (
+                {visibleSessions.map((sess) => (
                   <tr key={sess.id}>
                     <td className="tabular">{formatDateTime(sess.datetime)}</td>
                     <td>

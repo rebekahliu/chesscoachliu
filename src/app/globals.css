@@ -1854,6 +1854,74 @@ code {
   opacity: 0.8;
 }
 
+.sessions-month-controls {
+  margin-left: auto;
+}
+
+.sessions-month-label {
+  padding: 0 12px;
+  font-size: 0.86rem;
+  min-width: 140px;
+}
+
+.sessions-view-all-pill {
+  height: 38px;
+  padding: 0 13px;
+}
+
+.sessions-month-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.sessions-month-rail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  flex: 1;
+  min-width: 0;
+  padding: 2px 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.sessions-month-rail::-webkit-scrollbar {
+  height: 6px;
+}
+
+.sessions-month-rail::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sessions-month-rail::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+.sessions-month-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.sessions-month-pill-empty {
+  opacity: 0.72;
+}
+
+@media (max-width: 720px) {
+  .sessions-month-controls {
+    margin-left: 0;
+  }
+
+  .sessions-month-strip {
+    padding: 10px 16px;
+  }
+}
+
 .row-clickable {
   cursor: pointer;
 }
