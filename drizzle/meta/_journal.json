@@ -1,146 +1,153 @@
 {
-  "version": "7",
-  "dialect": "postgresql",
-  "entries": [
-    {
-      "idx": 0,
-      "version": "7",
-      "when": 1796950135357,
-      "tag": "0000_broad_the_spike",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1797917298446,
-      "tag": "0001_chess_coach_mvp",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1797917299396,
-      "tag": "0002_drop_starter_items",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1797920803140,
-      "tag": "0003_class_schedules",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1797921820162,
-      "tag": "0004_uscf_rating_metadata",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
-      "when": 1797945229593,
-      "tag": "0005_student_gender",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "7",
-      "when": 1797997638337,
-      "tag": "0006_calendar_availability_and_overrides",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "7",
-      "when": 1797997681150,
-      "tag": "0007_payment_bookkeeping",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "7",
-      "when": 1798175008941,
-      "tag": "0008_session_duration",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "7",
-      "when": 1798180126188,
-      "tag": "0009_session_calendar_linking",
-      "breakpoints": true
-    },
-    {
-      "idx": 10,
-      "version": "7",
-      "when": 1798356719630,
-      "tag": "0010_student_rating_sync_timestamps",
-      "breakpoints": true
-    },
-    {
-      "idx": 11,
-      "version": "7",
-      "when": 1798356906672,
-      "tag": "0011_student_rating_sync_errors",
-      "breakpoints": true
-    },
-    {
-      "idx": 12,
-      "version": "7",
-      "when": 1798358368501,
-      "tag": "0012_student_is_active",
-      "breakpoints": true
-    },
-    {
-      "idx": 13,
-      "version": "7",
-      "when": 1798363425473,
-      "tag": "0013_student_grade_and_city",
-      "breakpoints": true
-    },
-    {
-      "idx": 14,
-      "version": "7",
-      "when": 1798365932762,
-      "tag": "0014_enrollment_overrides",
-      "breakpoints": true
-    },
-    {
-      "idx": 15,
-      "version": "7",
-      "when": 1798370286925,
-      "tag": "0015_uscf_monthly_sync_tracking",
-      "breakpoints": true
-    },
-    {
-      "idx": 16,
-      "version": "7",
-      "when": 1798370500000,
-      "tag": "0016_incoming_payments",
-      "breakpoints": true
-    },
-    {
-      "idx": 17,
-      "version": "7",
-      "when": 1798370850118,
-      "tag": "0017_households",
-      "breakpoints": true
-    },
-    {
-      "idx": 18,
-      "version": "7",
-      "when": 1798381975010,
-      "tag": "0018_session_class_name",
-      "breakpoints": true
-    },
-    {
-      "idx": 19,
-      "version": "7",
-      "when": 1798449794976,
-      "tag": "0019_student_starting_rating",
-      "breakpoints": true
-    }
-  ]
+    "version":  "7",
+    "dialect":  "postgresql",
+    "entries":  [
+                    {
+                        "idx":  0,
+                        "version":  "7",
+                        "when":  1796950135357,
+                        "tag":  "0000_broad_the_spike",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  1,
+                        "version":  "7",
+                        "when":  1797917298446,
+                        "tag":  "0001_chess_coach_mvp",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  2,
+                        "version":  "7",
+                        "when":  1797917299396,
+                        "tag":  "0002_drop_starter_items",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  3,
+                        "version":  "7",
+                        "when":  1797920803140,
+                        "tag":  "0003_class_schedules",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  4,
+                        "version":  "7",
+                        "when":  1797921820162,
+                        "tag":  "0004_uscf_rating_metadata",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  5,
+                        "version":  "7",
+                        "when":  1797945229593,
+                        "tag":  "0005_student_gender",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  6,
+                        "version":  "7",
+                        "when":  1797997638337,
+                        "tag":  "0006_calendar_availability_and_overrides",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  7,
+                        "version":  "7",
+                        "when":  1797997681150,
+                        "tag":  "0007_payment_bookkeeping",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  8,
+                        "version":  "7",
+                        "when":  1798175008941,
+                        "tag":  "0008_session_duration",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  9,
+                        "version":  "7",
+                        "when":  1798180126188,
+                        "tag":  "0009_session_calendar_linking",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  10,
+                        "version":  "7",
+                        "when":  1798356719630,
+                        "tag":  "0010_student_rating_sync_timestamps",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  11,
+                        "version":  "7",
+                        "when":  1798356906672,
+                        "tag":  "0011_student_rating_sync_errors",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  12,
+                        "version":  "7",
+                        "when":  1798358368501,
+                        "tag":  "0012_student_is_active",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  13,
+                        "version":  "7",
+                        "when":  1798363425473,
+                        "tag":  "0013_student_grade_and_city",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  14,
+                        "version":  "7",
+                        "when":  1798365932762,
+                        "tag":  "0014_enrollment_overrides",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  15,
+                        "version":  "7",
+                        "when":  1798370286925,
+                        "tag":  "0015_uscf_monthly_sync_tracking",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  16,
+                        "version":  "7",
+                        "when":  1798370500000,
+                        "tag":  "0016_incoming_payments",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  17,
+                        "version":  "7",
+                        "when":  1798370850118,
+                        "tag":  "0017_households",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  18,
+                        "version":  "7",
+                        "when":  1798381975010,
+                        "tag":  "0018_session_class_name",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  19,
+                        "version":  "7",
+                        "when":  1798449794976,
+                        "tag":  "0019_student_starting_rating",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  20,
+                        "version":  "7",
+                        "when":  1798457303143,
+                        "tag":  "0020_grade_rollovers",
+                        "breakpoints":  true
+                    }
+                ]
 }

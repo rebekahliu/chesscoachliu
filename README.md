@@ -31,6 +31,7 @@ Defined in `src/db/schema.ts` with SQL migrations in `drizzle/`:
 - `GET / POST /api/students` and `GET / PATCH / DELETE /api/students/[id]`
 - `GET / POST /api/ratings`, `POST /api/ratings/sync` (manual USCF + chess.com Rapid sync for all students or `{ studentId }`), and `DELETE /api/ratings/[id]`
 - `POST /api/schedules/sync-uscf` — Private Vercel Schedule handler (`schedule/v1beta`) triggered daily by `vercel.json` (`sync-uscf-ratings`)
+- `POST /api/schedules/increment-grades` — Private Vercel Schedule handler (`schedule/v1beta`) triggered annually on August 31 at 12:00 AM `America/Los_Angeles` by `vercel.json` (`increment-student-grades`)
 - `GET / POST /api/standings` and `DELETE /api/standings/[id]`
 - `GET / POST /api/classes` and `PATCH / DELETE /api/classes/[id]`
 - `GET / POST /api/sessions` and `PATCH / DELETE /api/sessions/[id]`

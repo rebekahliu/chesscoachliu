@@ -363,6 +363,26 @@ export const availabilityOverrides = pgTable(
   ]
 );
 
+export const gradeRollovers = pgTable(
+  "grade_rollovers",
+  {
+    id: serial("id").primaryKey(),
+    rolloverYear: integer("rollover_year").notNull(),
+    executionId: text("execution_id"),
+    updatedCount: integer("updated_count").notNull().default(0),
+    unchangedCount: integer("unchanged_count").notNull().default(0),
+    ranAt: timestamp("ran_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("grade_rollovers_year_unique").on(table.rolloverYear),
+    uniqueIndex("grade_rollovers_execution_id_unique")
+      .on(table.executionId)
+      .where(sql`${table.executionId} IS NOT NULL`),
+  ]
+);
+
 export type HouseholdRow = typeof households.$inferSelect;
 export type NewHouseholdRow = typeof households.$inferInsert;
 export type StudentRow = typeof students.$inferSelect;
@@ -381,3 +401,4 @@ export type PaymentRow = typeof payments.$inferSelect;
 export type IncomingPaymentRow = typeof incomingPayments.$inferSelect;
 export type HouseholdPayerRow = typeof householdPayers.$inferSelect;
 export type SessionRow = typeof sessions.$inferSelect;
+export type GradeRolloverRow = typeof gradeRollovers.$inferSelect;

@@ -6,6 +6,9 @@
     },
     "src/app/api/schedules/sync-payments/route.ts": {
       "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    },
+    "src/app/api/schedules/increment-grades/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
     }
   },
   "schedules": {
@@ -18,6 +21,11 @@
       "schedule": "0 7 * * *",
       "timezone": "America/Los_Angeles",
       "function": "api/schedules/sync-payments"
+    },
+    "increment-student-grades": {
+      "schedule": "0 0 31 8 *",
+      "timezone": "America/Los_Angeles",
+      "function": "api/schedules/increment-grades"
     }
   }
 }
