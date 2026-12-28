@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import DbBanner from "@/components/DbBanner";
 import CityField, {
   normalizeExistingCities,
@@ -13,6 +13,7 @@ import {
   isDateInRange,
 } from "@/lib/enrollments";
 import {
+  compareStudentsForSync,
   computeAge,
   formatCompactRelativeAge,
   formatCompactSupplementMonth,
@@ -35,8 +36,10 @@ import {
   type ClassDto,
   type DatabaseStatus,
   type RatingSyncResultDto,
+  type RatingSyncStreamEvent,
   type StudentGender,
   type StudentSummaryDto,
+  type StudentSyncLivePatch,
 } from "@/lib/types";
 
 interface Props {
@@ -54,6 +57,7 @@ type SortKey =
   | "startDate"
   | "startingRating"
   | "uscfLive"
+  | "uscfLastEventDate"
   | "totalChange"
   | "uscfChange"
   | "uscfOfficial"
@@ -243,6 +247,8 @@ function getSortValue(student: StudentSummaryDto, key: SortKey): string | number
       return student.startingRating ?? null;
     case "uscfLive":
       return student.latestUscfCurrent?.rating ?? null;
+    case "uscfLastEventDate":
+      return student.uscfLastEventDate ?? null;
     case "totalChange": {
       const currentRating = student.latestUscfCurrent?.rating ?? null;
       if (student.startingRating === null || currentRating === null) return null;
@@ -297,7 +303,60 @@ export default function StudentSummaryClient({
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<StudentFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [liveSyncState, setLiveSyncState] = useState<{
+    source: StudentSummaryDto[];
+    patches: Record<number, StudentSyncLivePatch>;
+  }>({ source: initialStudents, patches: {} });
+  const activeLivePatches = useMemo(
+    () =>
+      liveSyncState.source === initialStudents ? liveSyncState.patches : {},
+    [liveSyncState, initialStudents]
+  );
+  const studentsList = useMemo(() => {
+    const patchIds = Object.keys(activeLivePatches);
+    if (patchIds.length === 0) return initialStudents;
+    return initialStudents.map((student) => {
+      const patch = activeLivePatches[student.id];
+      if (!patch) return student;
+      return {
+        ...student,
+        ...("uscfSyncedAt" in patch
+          ? { uscfSyncedAt: patch.uscfSyncedAt ?? null }
+          : {}),
+        ...("chessComSyncedAt" in patch
+          ? { chessComSyncedAt: patch.chessComSyncedAt ?? null }
+          : {}),
+        ...("uscfSyncError" in patch
+          ? { uscfSyncError: patch.uscfSyncError ?? null }
+          : {}),
+        ...("chessComSyncError" in patch
+          ? { chessComSyncError: patch.chessComSyncError ?? null }
+          : {}),
+        ...("uscfLastEventDate" in patch
+          ? { uscfLastEventDate: patch.uscfLastEventDate ?? null }
+          : {}),
+        latestUscfRating: patch.latestUscfRating,
+        latestUscfCurrent: patch.latestUscfCurrent,
+        latestUscfOfficial: patch.latestUscfOfficial,
+        upcomingUscfOfficial: patch.upcomingUscfOfficial,
+        latestChessCom: patch.latestChessCom,
+        latestChessComRating: patch.latestChessComRating,
+        latestStanding: patch.latestStanding,
+      };
+    });
+  }, [initialStudents, activeLivePatches]);
+
   const [syncing, setSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
+  const syncAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    return () => {
+      syncAbortRef.current?.abort();
+    };
+  }, []);
   const [showSyncErrors, setShowSyncErrors] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{
     tone: "ok" | "warn";
@@ -306,16 +365,16 @@ export default function StudentSummaryClient({
   const [error, setError] = useState<string | null>(null);
 
   const activeStudents = useMemo(
-    () => initialStudents.filter((s) => s.isActive),
-    [initialStudents]
+    () => studentsList.filter((s) => s.isActive),
+    [studentsList]
   );
   const existingCities = useMemo(
-    () => normalizeExistingCities(initialStudents.map((s) => s.city)),
-    [initialStudents]
+    () => normalizeExistingCities(studentsList.map((s) => s.city)),
+    [studentsList]
   );
   const inactiveStudents = useMemo(
-    () => initialStudents.filter((s) => !s.isActive),
-    [initialStudents]
+    () => studentsList.filter((s) => !s.isActive),
+    [studentsList]
   );
   const { classCountsById, unassignedActiveCount } = useMemo(() => {
     const counts = new Map<number, number>();
@@ -513,12 +572,17 @@ export default function StudentSummaryClient({
         sortKey !== "startDate" &&
         sortKey !== "startingRating" &&
         sortKey !== "uscfLive" &&
+        sortKey !== "uscfLastEventDate" &&
         sortKey !== "totalChange"
       ) {
         setSortKey("name");
         setSortDir("asc");
       }
-    } else if (sortKey === "totalChange" || sortKey === "startDate") {
+    } else if (
+      sortKey === "totalChange" ||
+      sortKey === "startDate" ||
+      sortKey === "uscfLastEventDate"
+    ) {
       setSortKey("name");
       setSortDir("asc");
     }
@@ -607,79 +671,231 @@ export default function StudentSummaryClient({
     }
   }
 
+  function applyStudentSyncPatch(patch: StudentSyncLivePatch) {
+    setLiveSyncState((prev) => ({
+      source: initialStudents,
+      patches: {
+        ...(prev.source === initialStudents ? prev.patches : {}),
+        [patch.studentId]: patch,
+      },
+    }));
+  }
+
   async function handleSyncAllRatings() {
     const targetStatus = statusView;
+    const eligibleStudents = studentsList
+      .filter((s) =>
+        targetStatus === "inactive"
+          ? !s.isActive && Boolean(s.uscfId?.trim())
+          : s.isActive &&
+            (Boolean(s.uscfId?.trim()) || Boolean(s.chessComId?.trim()))
+      )
+      .sort(compareStudentsForSync);
+
+    if (eligibleStudents.length === 0) {
+      setSyncNotice({
+        tone: "warn",
+        message:
+          targetStatus === "inactive"
+            ? "No inactive students have a USCF ID configured yet."
+            : "No active students have a USCF ID or chess.com ID configured yet.",
+      });
+      return;
+    }
+
+    const total = eligibleStudents.length;
+    const CHUNK_SIZE = 20;
+    const chunks: number[][] = [];
+    for (let i = 0; i < eligibleStudents.length; i += CHUNK_SIZE) {
+      chunks.push(eligibleStudents.slice(i, i + CHUNK_SIZE).map((s) => s.id));
+    }
+
+    const controller = new AbortController();
+    syncAbortRef.current = controller;
+
     setSyncing(true);
+    setSyncProgress({ completed: 0, total });
     setSyncNotice(null);
     setError(null);
-    try {
-      const res = await fetch("/api/ratings/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: targetStatus }),
-      });
-      const data = (await res.json().catch(() => ({}))) as Partial<RatingSyncResultDto> & {
-        error?: string;
-      };
-      if (!res.ok) {
-        setError(data.error ?? "Failed to sync ratings.");
-        return;
-      }
 
-      if (data.syncedAt) {
-        setLastSyncedAtByView((prev) => ({
-          ...prev,
-          [targetStatus]: data.syncedAt ?? null,
-        }));
-        const syncedMs = Date.parse(data.syncedAt);
-        if (Number.isFinite(syncedMs)) {
-          setReferenceNowMs(syncedMs);
+    let completedTotal = 0;
+    let succeededTotal = 0;
+    let failedTotal = 0;
+    let insertedTotal = 0;
+    let updatedTotal = 0;
+    const failedItems: string[] = [];
+    let rateLimited = false;
+    let wasAborted = false;
+    let probedTopReportDate: string | null | undefined = undefined;
+
+    try {
+      for (const chunkIds of chunks) {
+        if (controller.signal.aborted) {
+          wasAborted = true;
+          break;
+        }
+
+        const payload: {
+          status: "active" | "inactive";
+          studentIds: number[];
+          stream: boolean;
+          latestPublishedTopReportDate?: string | null;
+        } = {
+          status: targetStatus,
+          studentIds: chunkIds,
+          stream: true,
+        };
+        if (probedTopReportDate !== undefined) {
+          payload.latestPublishedTopReportDate = probedTopReportDate;
+        }
+
+        const res = await fetch("/api/ratings/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as Partial<RatingSyncResultDto> & {
+            error?: string;
+          };
+          setError(data.error ?? "Failed to sync ratings.");
+          return;
+        }
+
+        if (!res.body) {
+          setError("Streaming response was not available.");
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let chunkSummary: RatingSyncResultDto | null = null;
+        let streamError: string | null = null;
+
+        const handleEventLine = (line: string) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          const evt = JSON.parse(trimmed) as RatingSyncStreamEvent;
+          if (evt.type === "start") {
+            probedTopReportDate = evt.latestPublishedTopReportDate;
+            setLastSyncedAtByView((prev) => ({
+              ...prev,
+              [targetStatus]: evt.syncedAt,
+            }));
+            const syncedMs = Date.parse(evt.syncedAt);
+            if (Number.isFinite(syncedMs)) {
+              setReferenceNowMs(syncedMs);
+            }
+          } else if (evt.type === "student") {
+            applyStudentSyncPatch(evt.patch);
+            completedTotal++;
+            setSyncProgress({ completed: completedTotal, total });
+            insertedTotal += evt.result.inserted;
+            updatedTotal += evt.result.updated;
+            if (
+              evt.result.status === "error" ||
+              evt.result.status === "partial"
+            ) {
+              failedTotal++;
+              const failedSources: string[] = [];
+              if (evt.result.uscfError) failedSources.push("USCF");
+              if (evt.result.chessComError) failedSources.push("chess.com");
+              failedItems.push(
+                failedSources.length > 0
+                  ? `${evt.result.studentName} (${failedSources.join(", ")})`
+                  : evt.result.studentName
+              );
+            } else {
+              succeededTotal++;
+            }
+            const stamp = evt.patch.uscfSyncedAt ?? evt.patch.chessComSyncedAt;
+            if (stamp) {
+              setLastSyncedAtByView((prev) => ({
+                ...prev,
+                [targetStatus]: stamp,
+              }));
+              const stampMs = Date.parse(stamp);
+              if (Number.isFinite(stampMs)) {
+                setReferenceNowMs(stampMs);
+              }
+            }
+          } else if (evt.type === "done") {
+            chunkSummary = evt.summary;
+          } else if (evt.type === "error") {
+            streamError = evt.error;
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            handleEventLine(line);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          handleEventLine(buffer);
+        }
+
+        if (streamError) {
+          setError(streamError);
+          return;
+        }
+        if (chunkSummary && (chunkSummary as RatingSyncResultDto).rateLimited) {
+          rateLimited = true;
+          break;
         }
       }
 
-      const total = data.totalStudents ?? 0;
-      const inserted = data.inserted ?? 0;
-      const updated = data.updated ?? 0;
-      const failed = data.failed ?? 0;
-
-      if (total === 0) {
+      const remaining = Math.max(0, total - completedTotal);
+      if (rateLimited) {
         setSyncNotice({
           tone: "warn",
-          message:
-            targetStatus === "inactive"
-              ? "No inactive students have a USCF ID configured yet."
-              : "No active students have a USCF ID or chess.com ID configured yet.",
+          message: `Synced ${completedTotal}/${total} ${targetStatus} students before USCF rate-limited requests. Already-synced ratings are saved and shown below — wait ~1 minute and click Sync Ratings to resume the remaining ${remaining}.`,
         });
-      } else if (failed > 0) {
-        const failedItems = (data.results ?? [])
-          .filter((r) => r.status === "error" || r.status === "partial")
-          .map((r) => {
-            const failedSources: string[] = [];
-            if (r.uscfError) failedSources.push("USCF");
-            if (r.chessComError) failedSources.push("chess.com");
-            return failedSources.length > 0
-              ? `${r.studentName} (${failedSources.join(", ")})`
-              : r.studentName;
-          })
-          .join(", ");
+      } else if (wasAborted) {
         setSyncNotice({
           tone: "warn",
-          message: `Synced ${data.succeeded ?? 0}/${total} ${targetStatus} students: ${inserted} new, ${updated} updated. Failed: ${failedItems}.`,
+          message: `Stopped after syncing ${completedTotal}/${total} ${targetStatus} students (already-synced ratings are saved and shown below).`,
+        });
+      } else if (failedTotal > 0) {
+        setSyncNotice({
+          tone: "warn",
+          message: `Synced ${succeededTotal}/${total} ${targetStatus} students: ${insertedTotal} new, ${updatedTotal} updated. Failed: ${failedItems.join(", ")}.`,
         });
       } else {
         setSyncNotice({
           tone: "ok",
           message:
-            inserted === 0 && updated === 0
+            insertedTotal === 0 && updatedTotal === 0
               ? `Synced ${total} ${targetStatus} student${total === 1 ? "" : "s"} — all ratings are already up to date.`
-              : `Synced ${total} ${targetStatus} student${total === 1 ? "" : "s"}: ${inserted} new rating${inserted === 1 ? "" : "s"}, ${updated} updated.`,
+              : `Synced ${total} ${targetStatus} student${total === 1 ? "" : "s"}: ${insertedTotal} new rating${insertedTotal === 1 ? "" : "s"}, ${updatedTotal} updated.`,
         });
       }
       router.refresh();
-    } catch {
-      setError("Network error while syncing ratings.");
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        setSyncNotice({
+          tone: "warn",
+          message: `Stopped after syncing ${completedTotal}/${total} ${targetStatus} students (already-synced ratings are saved and shown below).`,
+        });
+        router.refresh();
+      } else {
+        setError("Network error while syncing ratings.");
+      }
     } finally {
+      if (syncAbortRef.current === controller) {
+        syncAbortRef.current = null;
+      }
       setSyncing(false);
+      setSyncProgress(null);
     }
   }
 
@@ -828,8 +1044,21 @@ export default function StudentSummaryClient({
                 : "Sync USCF and chess.com ratings for active students"
             }
           >
-            {syncing ? "Syncing Ratings…" : "Sync Ratings"}
+            {syncing
+              ? syncProgress
+                ? `Syncing ${syncProgress.completed}/${syncProgress.total}…`
+                : "Syncing Ratings…"
+              : "Sync Ratings"}
           </button>
+          {syncing && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => syncAbortRef.current?.abort()}
+            >
+              Stop
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-primary"
@@ -977,14 +1206,14 @@ export default function StudentSummaryClient({
         {filteredStudents.length === 0 ? (
           <div className="empty-state">
             <div className="empty-state-title">
-              {initialStudents.length === 0
+              {studentsList.length === 0
                 ? "No students yet"
                 : statusView === "inactive" && inactiveStudents.length === 0
                   ? "No inactive students"
                   : "No matching students"}
             </div>
             <p className="empty-state-desc">
-              {initialStudents.length === 0
+              {studentsList.length === 0
                 ? dbReady
                   ? "Add your first student to track USCF and chess.com ratings, recent rating changes, and national standings."
                   : "Connect your Neon PostgreSQL database to start tracking students."
@@ -994,7 +1223,7 @@ export default function StudentSummaryClient({
                     ? "Try clearing your search."
                     : "Try clearing your search or choosing a different class filter."}
             </p>
-            {initialStudents.length === 0 && dbReady && (
+            {studentsList.length === 0 && dbReady && (
               <button
                 type="button"
                 className="btn btn-primary"
@@ -1050,6 +1279,16 @@ export default function StudentSummaryClient({
                     <button
                       type="button"
                       className="th-sort-btn"
+                      title="End date of the student's most recent USCF Regular rated tournament"
+                      onClick={() => handleSort("uscfLastEventDate")}
+                    >
+                      Last Played{sortIndicator("uscfLastEventDate")}
+                    </button>
+                  </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
                       title="Total USCF rating change from starting rating to current rating"
                       onClick={() => handleSort("totalChange")}
                     >
@@ -1089,6 +1328,11 @@ export default function StudentSummaryClient({
                   if (uscfProfile) {
                     liveTooltipParts.push(
                       `Open USCF #${uscfProfile.memberId} on ratings.uschess.org`
+                    );
+                  }
+                  if (student.uscfLastEventDate) {
+                    liveTooltipParts.push(
+                      `Last USCF event: ${formatDateOnly(student.uscfLastEventDate)}`
                     );
                   }
                   if (live) {
@@ -1218,6 +1462,20 @@ export default function StudentSummaryClient({
                               {uscfSyncFlag}
                             </span>
                           )
+                        )}
+                      </td>
+                      <td
+                        className="tabular"
+                        title={
+                          student.uscfLastEventDate
+                            ? `Most recent USCF Regular rated event: ${formatDateOnly(student.uscfLastEventDate)}`
+                            : undefined
+                        }
+                      >
+                        {student.uscfLastEventDate ? (
+                          formatDateOnly(student.uscfLastEventDate)
+                        ) : (
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
                         )}
                       </td>
                       <td

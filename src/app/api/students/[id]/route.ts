@@ -159,6 +159,7 @@ export async function PATCH(
         updateValues.uscfSyncError = null;
         updateValues.uscfOfficialSyncedCycle = null;
         updateValues.uscfStandingsSyncedReportDate = null;
+        updateValues.uscfLastEventDate = null;
       }
       if (
         parsed.data.chessComId !== undefined &&

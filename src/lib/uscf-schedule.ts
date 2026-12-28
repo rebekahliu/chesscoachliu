@@ -331,44 +331,98 @@ export interface UscfStandingsFetchDecision {
   shouldFetch: boolean;
   targetReportDate: string;
   reason: string;
+  reportDateToStampIfSkipped: string | null;
 }
 
 export function shouldFetchUscfStandings(params: {
   forceMonthly?: boolean;
+  isActive?: boolean;
   syncedReportDate: string | null;
   latestPublishedTopReportDate: string | null;
   fallbackTopReportDate: string;
   latestStandingMonthInDb: string | null;
+  latestSection?: LatestSectionSnapshotInput | null;
+  hasExistingStandings?: boolean;
 }): UscfStandingsFetchDecision {
   const {
     forceMonthly,
+    isActive,
     syncedReportDate,
     latestPublishedTopReportDate,
     fallbackTopReportDate,
     latestStandingMonthInDb,
+    latestSection,
+    hasExistingStandings,
   } = params;
 
   const targetReportDate = latestPublishedTopReportDate ?? fallbackTopReportDate;
 
   if (forceMonthly) {
-    return { shouldFetch: true, targetReportDate, reason: "forced" };
+    return {
+      shouldFetch: true,
+      targetReportDate,
+      reason: "forced",
+      reportDateToStampIfSkipped: null,
+    };
+  }
+  if (latestSection === null && !hasExistingStandings) {
+    return {
+      shouldFetch: false,
+      targetReportDate,
+      reason: "no_rated_sections",
+      reportDateToStampIfSkipped: targetReportDate,
+    };
+  }
+  if (
+    isActive === false &&
+    syncedReportDate !== null &&
+    latestSection !== undefined
+  ) {
+    const activityCutoff = shiftMonthStartIso(targetReportDate, -14);
+    if (
+      latestSection === null ||
+      (latestSection.endDate !== null && latestSection.endDate < activityCutoff)
+    ) {
+      return {
+        shouldFetch: false,
+        targetReportDate,
+        reason: "inactive_no_recent_activity",
+        reportDateToStampIfSkipped: targetReportDate,
+      };
+    }
   }
   if (syncedReportDate === null) {
-    return { shouldFetch: true, targetReportDate, reason: "never_synced" };
+    return {
+      shouldFetch: true,
+      targetReportDate,
+      reason: "never_synced",
+      reportDateToStampIfSkipped: null,
+    };
   }
   if (syncedReportDate < targetReportDate) {
     return {
       shouldFetch: true,
       targetReportDate,
       reason: "new_report_published",
+      reportDateToStampIfSkipped: null,
     };
   }
   if (
     latestStandingMonthInDb !== null &&
     syncedReportDate < latestStandingMonthInDb
   ) {
-    return { shouldFetch: true, targetReportDate, reason: "stale_marker" };
+    return {
+      shouldFetch: true,
+      targetReportDate,
+      reason: "stale_marker",
+      reportDateToStampIfSkipped: null,
+    };
   }
 
-  return { shouldFetch: false, targetReportDate, reason: "up_to_date" };
+  return {
+    shouldFetch: false,
+    targetReportDate,
+    reason: "up_to_date",
+    reportDateToStampIfSkipped: null,
+  };
 }

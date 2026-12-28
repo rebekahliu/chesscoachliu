@@ -1,0 +1,1 @@
+ALTER TABLE "students" ADD COLUMN "uscf_last_event_date" date;

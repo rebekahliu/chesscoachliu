@@ -176,7 +176,14 @@ export const ratingInputSchema = z.object({
 
 export const ratingSyncInputSchema = z.object({
   studentId: z.number().int().positive().optional(),
+  studentIds: uniquePositiveIntArray("Student ID")
+    .refine((ids) => ids.length <= 100, {
+      message: "At most 100 students per sync batch.",
+    })
+    .optional(),
   status: z.enum(["active", "inactive"]).optional(),
+  stream: z.boolean().optional(),
+  latestPublishedTopReportDate: isoDateString("Top report date"),
 });
 
 export const uscfSyncInputSchema = ratingSyncInputSchema;

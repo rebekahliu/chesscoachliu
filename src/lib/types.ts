@@ -310,6 +310,22 @@ export interface RatingSyncStudentResult {
   error?: string;
 }
 
+export interface StudentSyncLivePatch {
+  studentId: number;
+  uscfSyncedAt?: string | null;
+  chessComSyncedAt?: string | null;
+  uscfSyncError?: string | null;
+  chessComSyncError?: string | null;
+  uscfLastEventDate?: string | null;
+  latestUscfRating: number | null;
+  latestUscfCurrent: RatingSnapshotDto | null;
+  latestUscfOfficial: RatingSnapshotDto | null;
+  upcomingUscfOfficial: RatingSnapshotDto | null;
+  latestChessCom: RatingSnapshotDto | null;
+  latestChessComRating: number | null;
+  latestStanding: StandingDto | null;
+}
+
 export interface RatingSyncResultDto {
   syncedAt: string;
   totalStudents: number;
@@ -323,8 +339,34 @@ export interface RatingSyncResultDto {
   officialSupplementsFetched?: number;
   standingsFetched?: number;
   uscfApiCalls?: number;
+  rateLimited?: boolean;
+  remainingCount?: number;
+  latestPublishedTopReportDate?: string | null;
   results: RatingSyncStudentResult[];
 }
+
+export type RatingSyncStreamEvent =
+  | {
+      type: "start";
+      syncedAt: string;
+      totalStudents: number;
+      latestPublishedTopReportDate: string | null;
+    }
+  | {
+      type: "student";
+      completed: number;
+      total: number;
+      result: RatingSyncStudentResult;
+      patch: StudentSyncLivePatch;
+    }
+  | {
+      type: "done";
+      summary: RatingSyncResultDto;
+    }
+  | {
+      type: "error";
+      error: string;
+    };
 
 export type UscfSyncStudentResult = RatingSyncStudentResult;
 export type UscfSyncResultDto = RatingSyncResultDto;
@@ -481,6 +523,7 @@ export interface StudentSummaryDto {
   chessComSyncedAt: string | null;
   uscfSyncError: string | null;
   chessComSyncError: string | null;
+  uscfLastEventDate: string | null;
   startDate: string | null;
   startingRating: number | null;
   birthday: string | null;
@@ -517,6 +560,7 @@ export interface StudentDetailDto {
   chessComSyncedAt: string | null;
   uscfSyncError: string | null;
   chessComSyncError: string | null;
+  uscfLastEventDate: string | null;
   startDate: string | null;
   startingRating: number | null;
   birthday: string | null;

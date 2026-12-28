@@ -40,6 +40,7 @@ export const students = pgTable(
     chessComSyncError: text("chess_com_sync_error"),
     uscfOfficialSyncedCycle: date("uscf_official_synced_cycle"),
     uscfStandingsSyncedReportDate: date("uscf_standings_synced_report_date"),
+    uscfLastEventDate: date("uscf_last_event_date"),
     startDate: date("start_date"),
     startingRating: integer("starting_rating"),
     birthday: date("birthday"),

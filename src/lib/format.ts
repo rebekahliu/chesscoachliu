@@ -338,3 +338,62 @@ export function formatShortSyncError(errorMessage: string): string {
   if (/timeout|aborted/i.test(errorMessage)) return "timeout";
   return "sync error";
 }
+
+export interface SyncPriorityStudentInput {
+  id: number;
+  isActive: boolean;
+  uscfId: string | null;
+  chessComId: string | null;
+  uscfSyncedAt: Date | string | null;
+  chessComSyncedAt: Date | string | null;
+  uscfSyncError?: string | null;
+  chessComSyncError?: string | null;
+}
+
+function parseSyncTimestampMs(value: Date | string | null): number | null {
+  if (value === null) return null;
+  const ms = value instanceof Date ? value.getTime() : Date.parse(value);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+export function getStudentLeastRecentSyncMs(
+  student: SyncPriorityStudentInput
+): number | null {
+  const timestamps: number[] = [];
+
+  if (student.uscfId?.trim()) {
+    const ms = parseSyncTimestampMs(student.uscfSyncedAt);
+    if (ms === null) return null;
+    timestamps.push(ms);
+  }
+
+  if (student.isActive && student.chessComId?.trim()) {
+    const ms = parseSyncTimestampMs(student.chessComSyncedAt);
+    if (ms === null) return null;
+    timestamps.push(ms);
+  }
+
+  if (timestamps.length === 0) return null;
+  return Math.min(...timestamps);
+}
+
+export function compareStudentsForSync(
+  a: SyncPriorityStudentInput,
+  b: SyncPriorityStudentInput
+): number {
+  const aMs = getStudentLeastRecentSyncMs(a);
+  const bMs = getStudentLeastRecentSyncMs(b);
+  if (aMs === null && bMs !== null) return -1;
+  if (aMs !== null && bMs === null) return 1;
+  if (aMs !== null && bMs !== null && aMs !== bMs) {
+    return aMs - bMs;
+  }
+
+  const aHasErr =
+    Boolean(a.uscfSyncError) || (a.isActive && Boolean(a.chessComSyncError));
+  const bHasErr =
+    Boolean(b.uscfSyncError) || (b.isActive && Boolean(b.chessComSyncError));
+  if (aHasErr !== bHasErr) return aHasErr ? -1 : 1;
+
+  return a.id - b.id;
+}

@@ -131,6 +131,7 @@ export async function POST(request: Request) {
           chessComSyncedAt: null,
           uscfSyncError: null,
           chessComSyncError: null,
+          uscfLastEventDate: null,
           startDate: created.startDate,
           startingRating: created.startingRating ?? null,
           birthday: created.birthday,

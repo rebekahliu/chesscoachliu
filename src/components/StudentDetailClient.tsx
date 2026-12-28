@@ -2257,6 +2257,9 @@ export default function StudentDetailClient({
                   const isActive = effectiveRatingFilter === "USCF";
                   const isDimmed = effectiveRatingFilter !== "all" && !isActive;
                   const baseTitle = [
+                    student.uscfLastEventDate
+                      ? `Last USCF event: ${formatDateOnly(student.uscfLastEventDate)}`
+                      : null,
                     latestUscfCurrent
                       ? `Last changed: ${formatPacificDateTime(latestUscfCurrent.recordedAt)}`
                       : null,

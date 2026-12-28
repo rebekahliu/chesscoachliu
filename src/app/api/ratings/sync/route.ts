@@ -4,6 +4,7 @@ import {
   ensureDatabaseConfigured,
 } from "@/lib/api-utils";
 import { syncRatings } from "@/lib/ratings-sync";
+import type { RatingSyncStreamEvent } from "@/lib/types";
 import { ratingSyncInputSchema } from "@/lib/validation";
 
 export async function POST(request: Request) {
@@ -34,12 +35,91 @@ export async function POST(request: Request) {
     );
   }
 
-  try {
-    const summary = await syncRatings({
-      studentId: parsed.data.studentId,
-      status: parsed.data.status,
-      trigger: "manual",
+  const syncOptions = {
+    studentId: parsed.data.studentId,
+    studentIds: parsed.data.studentIds,
+    status: parsed.data.status,
+    latestPublishedTopReportDate: parsed.data.latestPublishedTopReportDate,
+    trigger: "manual" as const,
+  };
+
+  if (parsed.data.stream) {
+    const encoder = new TextEncoder();
+    let closed = false;
+
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const send = (event: RatingSyncStreamEvent) => {
+          if (closed || request.signal.aborted) return;
+          try {
+            controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+          } catch {
+            closed = true;
+          }
+        };
+
+        try {
+          const summary = await syncRatings({
+            ...syncOptions,
+            signal: request.signal,
+            onStart: (info) => {
+              send({
+                type: "start",
+                syncedAt: info.syncedAt,
+                totalStudents: info.totalStudents,
+                latestPublishedTopReportDate: info.latestPublishedTopReportDate,
+              });
+            },
+            onStudentSynced: (event) => {
+              send({
+                type: "student",
+                completed: event.completed,
+                total: event.total,
+                result: event.result,
+                patch: event.patch,
+              });
+            },
+          });
+          send({ type: "done", summary });
+        } catch (err) {
+          const isAbort =
+            err instanceof Error &&
+            (err.name === "AbortError" || err.name === "TimeoutError");
+          if (!isAbort) {
+            send({
+              type: "error",
+              error:
+                err instanceof Error ? err.message : "Failed to sync ratings.",
+            });
+          }
+        } finally {
+          if (!closed) {
+            closed = true;
+            try {
+              controller.close();
+            } catch {
+              // Stream already closed by client disconnect.
+            }
+          }
+        }
+      },
+      cancel() {
+        closed = true;
+      },
     });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+      },
+    });
+  }
+
+  try {
+    const summary = await syncRatings(syncOptions);
     return NextResponse.json(summary, { status: 200 });
   } catch (err) {
     return databaseErrorResponse(err);
