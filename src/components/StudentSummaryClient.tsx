@@ -53,6 +53,7 @@ type SortKey =
   | "city"
   | "startingRating"
   | "uscfLive"
+  | "totalChange"
   | "uscfChange"
   | "uscfOfficial"
   | "chessCom"
@@ -134,24 +135,39 @@ const EMPTY_FORM: StudentFormState = {
   classIds: [],
 };
 
-function DeltaBadge({ delta }: { delta: number | null }) {
+function DeltaBadge({
+  delta,
+  comparisonLabel = "previous rating",
+}: {
+  delta: number | null;
+  comparisonLabel?: string;
+}) {
   if (delta === null) return null;
   if (delta > 0) {
     return (
-      <span className="delta delta-up tabular" title={`Up ${delta} from previous rating`}>
+      <span
+        className="delta delta-up tabular"
+        title={`Up ${delta} from ${comparisonLabel}`}
+      >
         ▲ +{delta}
       </span>
     );
   }
   if (delta < 0) {
     return (
-      <span className="delta delta-down tabular" title={`Down ${Math.abs(delta)} from previous rating`}>
+      <span
+        className="delta delta-down tabular"
+        title={`Down ${Math.abs(delta)} from ${comparisonLabel}`}
+      >
         ▼ −{Math.abs(delta)}
       </span>
     );
   }
   return (
-    <span className="delta delta-flat tabular" title="No change from previous rating">
+    <span
+      className="delta delta-flat tabular"
+      title={`No change from ${comparisonLabel}`}
+    >
       0
     </span>
   );
@@ -224,6 +240,11 @@ function getSortValue(student: StudentSummaryDto, key: SortKey): string | number
       return student.startingRating ?? null;
     case "uscfLive":
       return student.latestUscfCurrent?.rating ?? null;
+    case "totalChange": {
+      const currentRating = student.latestUscfCurrent?.rating ?? null;
+      if (student.startingRating === null || currentRating === null) return null;
+      return currentRating - student.startingRating;
+    }
     case "uscfOfficial":
       return student.latestUscfOfficial?.rating ?? null;
     case "chessCom":
@@ -487,11 +508,15 @@ export default function StudentSummaryClient({
       if (
         sortKey !== "name" &&
         sortKey !== "startingRating" &&
-        sortKey !== "uscfLive"
+        sortKey !== "uscfLive" &&
+        sortKey !== "totalChange"
       ) {
         setSortKey("name");
         setSortDir("asc");
       }
+    } else if (sortKey === "totalChange") {
+      setSortKey("name");
+      setSortDir("asc");
     }
   }
 
@@ -1008,12 +1033,26 @@ export default function StudentSummaryClient({
                       USCF Current{sortIndicator("uscfLive")}
                     </button>
                   </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
+                      title="Total USCF rating change from starting rating to current rating"
+                      onClick={() => handleSort("totalChange")}
+                    >
+                      Total Change{sortIndicator("totalChange")}
+                    </button>
+                  </th>
                   <th>USCF Standing</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredStudents.map((student) => {
                   const live = student.latestUscfCurrent;
+                  const totalChange =
+                    live && student.startingRating !== null
+                      ? live.rating - student.startingRating
+                      : null;
                   const uscfProfile = getUscfProfileInfo(student.uscfId);
                   const liveProv = formatProvisionalTag(
                     live?.isProvisional,
@@ -1118,7 +1157,6 @@ export default function StudentSummaryClient({
                             {liveProv && (
                               <span className="rating-meta-tag">{liveProv}</span>
                             )}
-                            <DeltaBadge delta={live.delta} />
                           </a>
                         ) : live ? (
                           <>
@@ -1126,7 +1164,6 @@ export default function StudentSummaryClient({
                             {liveProv && (
                               <span className="rating-meta-tag">{liveProv}</span>
                             )}
-                            <DeltaBadge delta={live.delta} />
                           </>
                         ) : uscfProfile ? (
                           <a
@@ -1161,6 +1198,23 @@ export default function StudentSummaryClient({
                               {uscfSyncFlag}
                             </span>
                           )
+                        )}
+                      </td>
+                      <td
+                        className="tabular"
+                        title={
+                          totalChange !== null && live
+                            ? `${student.startingRating} → ${live.rating}`
+                            : undefined
+                        }
+                      >
+                        {totalChange !== null ? (
+                          <DeltaBadge
+                            delta={totalChange}
+                            comparisonLabel="starting rating"
+                          />
+                        ) : (
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
                         )}
                       </td>
                       <td>
