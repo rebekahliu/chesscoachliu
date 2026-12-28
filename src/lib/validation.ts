@@ -72,6 +72,14 @@ const nullableGender = z
     return val;
   });
 
+const nullableStartingRating = z
+  .number({ error: "Starting rating must be a number." })
+  .int("Starting rating must be a whole number.")
+  .min(100, "Starting rating must be at least 100.")
+  .max(3500, "Starting rating must be 3500 or less.")
+  .nullable()
+  .optional();
+
 export const studentInputSchema = z.object({
   name: z
     .string({ error: "Name is required." })
@@ -83,6 +91,7 @@ export const studentInputSchema = z.object({
   uscfId: nullableTrimmedString(40, "USCF ID"),
   chessComId: nullableTrimmedString(60, "chess.com ID"),
   startDate: isoDateString("Start date"),
+  startingRating: nullableStartingRating,
   birthday: isoDateString("Birthday"),
   grade: nullableTrimmedString(30, "Grade"),
   city: nullableTrimmedString(80, "City"),
@@ -108,6 +117,7 @@ export const studentPatchSchema = z
     uscfId: nullableTrimmedString(40, "USCF ID"),
     chessComId: nullableTrimmedString(60, "chess.com ID"),
     startDate: isoDateString("Start date"),
+    startingRating: nullableStartingRating,
     birthday: isoDateString("Birthday"),
     grade: nullableTrimmedString(30, "Grade"),
     city: nullableTrimmedString(80, "City"),
@@ -127,6 +137,7 @@ export const studentPatchSchema = z
       data.uscfId !== undefined ||
       data.chessComId !== undefined ||
       data.startDate !== undefined ||
+      data.startingRating !== undefined ||
       data.birthday !== undefined ||
       data.grade !== undefined ||
       data.city !== undefined ||

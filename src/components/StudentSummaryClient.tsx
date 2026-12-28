@@ -51,6 +51,7 @@ type SortKey =
   | "age"
   | "grade"
   | "city"
+  | "startingRating"
   | "uscfLive"
   | "uscfChange"
   | "uscfOfficial"
@@ -112,6 +113,7 @@ interface StudentFormState {
   uscfId: string;
   chessComId: string;
   startDate: string;
+  startingRating: string;
   birthday: string;
   grade: string;
   city: string;
@@ -125,6 +127,7 @@ const EMPTY_FORM: StudentFormState = {
   uscfId: "",
   chessComId: "",
   startDate: "",
+  startingRating: "",
   birthday: "",
   grade: "",
   city: "",
@@ -217,6 +220,8 @@ function getSortValue(student: StudentSummaryDto, key: SortKey): string | number
       return getGradeSortKey(student.grade);
     case "city":
       return student.city ? student.city.toLowerCase() : null;
+    case "startingRating":
+      return student.startingRating ?? null;
     case "uscfLive":
       return student.latestUscfCurrent?.rating ?? null;
     case "uscfOfficial":
@@ -479,7 +484,11 @@ export default function StudentSummaryClient({
     setStatusView(nextView);
     if (nextView === "inactive") {
       setClassFilter("all");
-      if (sortKey !== "name" && sortKey !== "uscfLive") {
+      if (
+        sortKey !== "name" &&
+        sortKey !== "startingRating" &&
+        sortKey !== "uscfLive"
+      ) {
         setSortKey("name");
         setSortDir("asc");
       }
@@ -531,6 +540,10 @@ export default function StudentSummaryClient({
     setError(null);
     setSaving(true);
 
+    const trimmedStartingRating = form.startingRating.trim();
+    const parsedStartingRating =
+      trimmedStartingRating === "" ? null : Number(trimmedStartingRating);
+
     const payload: Record<string, unknown> = {
       name: form.name.trim(),
       gender: form.gender || null,
@@ -538,6 +551,7 @@ export default function StudentSummaryClient({
       uscfId: form.uscfId.trim() || null,
       chessComId: form.isActive ? form.chessComId.trim() || null : null,
       startDate: form.startDate || null,
+      startingRating: parsedStartingRating,
       birthday: form.birthday || null,
       grade: form.grade.trim() || null,
       city: resolveCanonicalCity(form.city, existingCities),
@@ -979,6 +993,16 @@ export default function StudentSummaryClient({
                     <button
                       type="button"
                       className="th-sort-btn"
+                      title="Starting USCF rating when classes began"
+                      onClick={() => handleSort("startingRating")}
+                    >
+                      Starting USCF{sortIndicator("startingRating")}
+                    </button>
+                  </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
                       onClick={() => handleSort("uscfLive")}
                     >
                       USCF Current{sortIndicator("uscfLive")}
@@ -1050,6 +1074,33 @@ export default function StudentSummaryClient({
                         >
                           {student.name}
                         </Link>
+                      </td>
+                      <td
+                        className="tabular"
+                        title={
+                          student.startingRating !== null
+                            ? [
+                                `Starting USCF: ${student.startingRating}`,
+                                live
+                                  ? `Total gain: ${
+                                      live.rating - student.startingRating > 0
+                                        ? `+${live.rating - student.startingRating}`
+                                        : live.rating - student.startingRating < 0
+                                          ? `−${Math.abs(live.rating - student.startingRating)}`
+                                          : "0"
+                                    }`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")
+                            : undefined
+                        }
+                      >
+                        {student.startingRating !== null ? (
+                          student.startingRating
+                        ) : (
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
+                        )}
                       </td>
                       <td
                         className="tabular"
@@ -1186,6 +1237,16 @@ export default function StudentSummaryClient({
                       onClick={() => handleSort("grade")}
                     >
                       Grade{sortIndicator("grade")}
+                    </button>
+                  </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
+                      title="Starting USCF rating when classes began"
+                      onClick={() => handleSort("startingRating")}
+                    >
+                      Start{sortIndicator("startingRating")}
                     </button>
                   </th>
                   <th>
@@ -1462,6 +1523,36 @@ export default function StudentSummaryClient({
                       <td>
                         {student.grade ? (
                           student.grade
+                        ) : (
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
+                        )}
+                      </td>
+                      <td
+                        className="tabular"
+                        title={(() => {
+                          if (student.startingRating === null) return undefined;
+                          const currentRef = live ?? official;
+                          const parts = [
+                            `Starting USCF: ${student.startingRating}`,
+                          ];
+                          if (currentRef) {
+                            const totalGain =
+                              currentRef.rating - student.startingRating;
+                            parts.push(
+                              `Total gain: ${
+                                totalGain > 0
+                                  ? `+${totalGain}`
+                                  : totalGain < 0
+                                    ? `−${Math.abs(totalGain)}`
+                                    : "0"
+                              }`
+                            );
+                          }
+                          return parts.join(" · ");
+                        })()}
+                      >
+                        {student.startingRating !== null ? (
+                          student.startingRating
                         ) : (
                           <span style={{ color: "var(--ink-muted)" }}>—</span>
                         )}
@@ -2061,6 +2152,28 @@ export default function StudentSummaryClient({
                           startDate: e.target.value,
                         }))
                       }
+                    />
+                  </div>
+
+                  <div className="form-field">
+                    <label htmlFor="s-starting-rating" className="form-label">
+                      Starting USCF Rating
+                    </label>
+                    <input
+                      id="s-starting-rating"
+                      type="number"
+                      min={100}
+                      max={3500}
+                      step={1}
+                      className="input tabular"
+                      value={form.startingRating}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          startingRating: e.target.value,
+                        }))
+                      }
+                      placeholder="e.g. 850"
                     />
                   </div>
 

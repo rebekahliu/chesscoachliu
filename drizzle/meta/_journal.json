@@ -134,6 +134,13 @@
       "when": 1798381975010,
       "tag": "0018_session_class_name",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798449794976,
+      "tag": "0019_student_starting_rating",
+      "breakpoints": true
     }
   ]
 }

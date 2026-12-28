@@ -110,6 +110,8 @@ export default function StudentDetailClient({
     uscfId: student.uscfId ?? "",
     chessComId: student.chessComId ?? "",
     startDate: student.startDate ?? "",
+    startingRating:
+      student.startingRating !== null ? String(student.startingRating) : "",
     birthday: student.birthday ?? "",
     grade: student.grade ?? "",
     city: student.city ?? "",
@@ -285,6 +287,8 @@ export default function StudentDetailClient({
       uscfId: student.uscfId ?? "",
       chessComId: student.chessComId ?? "",
       startDate: student.startDate ?? "",
+      startingRating:
+        student.startingRating !== null ? String(student.startingRating) : "",
       birthday: student.birthday ?? "",
       grade: student.grade ?? "",
       city: student.city ?? "",
@@ -607,12 +611,15 @@ export default function StudentDetailClient({
     e.preventDefault();
     setBusy(true);
     setError(null);
+    const trimmedStartingRating = profileForm.startingRating.trim();
     const payload: Record<string, unknown> = {
       name: profileForm.name.trim(),
       gender: profileForm.gender || null,
       isActive: profileForm.isActive,
       uscfId: profileForm.uscfId.trim() || null,
       startDate: profileForm.startDate || null,
+      startingRating:
+        trimmedStartingRating !== "" ? Number(trimmedStartingRating) : null,
       birthday: profileForm.birthday || null,
       grade: profileForm.grade.trim() || null,
       city: resolveCanonicalCity(profileForm.city, student.existingCities),
@@ -1244,6 +1251,27 @@ export default function StudentDetailClient({
                 />
               </div>
               <div className="form-field">
+                <label htmlFor="p-starting-rating" className="form-label">
+                  Starting USCF Rating
+                </label>
+                <input
+                  id="p-starting-rating"
+                  type="number"
+                  min={100}
+                  max={3500}
+                  step={1}
+                  className="input tabular"
+                  value={profileForm.startingRating}
+                  onChange={(e) =>
+                    setProfileForm((p) => ({
+                      ...p,
+                      startingRating: e.target.value,
+                    }))
+                  }
+                  placeholder="e.g. 850"
+                />
+              </div>
+              <div className="form-field">
                 <label htmlFor="p-bday" className="form-label">
                   Birthday
                 </label>
@@ -1426,6 +1454,27 @@ export default function StudentDetailClient({
                   <span>
                     Start Date:{" "}
                     <strong>{formatDateOnly(student.startDate)}</strong>
+                  </span>
+                  <span
+                    title={
+                      student.startingRating !== null && latestUscfCurrent
+                        ? `Total gain: ${
+                            latestUscfCurrent.rating - student.startingRating > 0
+                              ? `+${latestUscfCurrent.rating - student.startingRating}`
+                              : latestUscfCurrent.rating -
+                                    student.startingRating <
+                                  0
+                                ? `−${Math.abs(
+                                    latestUscfCurrent.rating -
+                                      student.startingRating
+                                  )}`
+                                : "0"
+                          }`
+                        : undefined
+                    }
+                  >
+                    Starting Rating:{" "}
+                    <strong>{student.startingRating ?? "—"}</strong>
                   </span>
                   <span>
                     Grade: <strong>{student.grade ?? "—"}</strong>

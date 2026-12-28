@@ -127,6 +127,8 @@ export async function PATCH(
         updateValues.chessComId = parsed.data.chessComId;
       if (parsed.data.startDate !== undefined)
         updateValues.startDate = parsed.data.startDate;
+      if (parsed.data.startingRating !== undefined)
+        updateValues.startingRating = parsed.data.startingRating;
       if (parsed.data.birthday !== undefined)
         updateValues.birthday = parsed.data.birthday;
       if (parsed.data.grade !== undefined) updateValues.grade = parsed.data.grade;

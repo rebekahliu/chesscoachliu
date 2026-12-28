@@ -482,6 +482,7 @@ export interface StudentSummaryDto {
   uscfSyncError: string | null;
   chessComSyncError: string | null;
   startDate: string | null;
+  startingRating: number | null;
   birthday: string | null;
   grade: string | null;
   city: string | null;
@@ -517,6 +518,7 @@ export interface StudentDetailDto {
   uscfSyncError: string | null;
   chessComSyncError: string | null;
   startDate: string | null;
+  startingRating: number | null;
   birthday: string | null;
   grade: string | null;
   city: string | null;

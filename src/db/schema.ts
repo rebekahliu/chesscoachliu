@@ -41,6 +41,7 @@ export const students = pgTable(
     uscfOfficialSyncedCycle: date("uscf_official_synced_cycle"),
     uscfStandingsSyncedReportDate: date("uscf_standings_synced_report_date"),
     startDate: date("start_date"),
+    startingRating: integer("starting_rating"),
     birthday: date("birthday"),
     grade: text("grade"),
     city: text("city"),
