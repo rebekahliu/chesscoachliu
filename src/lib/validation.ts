@@ -739,6 +739,85 @@ export const enrollmentOverridePatchSchema = z
     { message: "Provide at least one field to update." }
   );
 
+const calendarRosterAddSchema = z.object({
+  action: z.literal("add"),
+  studentId: z
+    .number({ error: "Student is required." })
+    .int("Student must be a whole number.")
+    .positive("Student is required."),
+  classId: z
+    .number({ error: "Class is required." })
+    .int("Class must be a whole number.")
+    .positive("Class is required."),
+  date: requiredIsoDateSchema("Date"),
+  note: nullableTrimmedString(300, "Note"),
+});
+
+const calendarRosterRemoveSchema = z.object({
+  action: z.literal("remove"),
+  studentId: z
+    .number({ error: "Student is required." })
+    .int("Student must be a whole number.")
+    .positive("Student is required."),
+  classId: z
+    .number({ error: "Class is required." })
+    .int("Class must be a whole number.")
+    .positive("Class is required."),
+  date: requiredIsoDateSchema("Date"),
+  note: nullableTrimmedString(300, "Note"),
+});
+
+const calendarRosterSwitchSchema = z
+  .object({
+    action: z.literal("switch"),
+    studentId: z
+      .number({ error: "Student is required." })
+      .int("Student must be a whole number.")
+      .positive("Student is required."),
+    fromClassId: z
+      .number({ error: "Source class is required." })
+      .int("Source class must be a whole number.")
+      .positive("Source class is required."),
+    fromDate: requiredIsoDateSchema("Source date"),
+    toClassId: z
+      .number({ error: "Target class is required." })
+      .int("Target class must be a whole number.")
+      .positive("Target class is required."),
+    toDate: requiredIsoDateSchema("Target date"),
+    note: nullableTrimmedString(300, "Note"),
+  })
+  .refine(
+    (data) => !(data.fromClassId === data.toClassId && data.fromDate === data.toDate),
+    {
+      message: "Target class and date must be different from the current class.",
+    }
+  );
+
+export const calendarRosterActionSchema = z.discriminatedUnion("action", [
+  calendarRosterAddSchema,
+  calendarRosterRemoveSchema,
+  calendarRosterSwitchSchema,
+]);
+
+const enrollmentOverrideSnapshotSchema = z
+  .object({
+    studentId: z.number().int().positive(),
+    kind: z.enum(ENROLLMENT_OVERRIDE_KINDS),
+    classId: z.number().int().positive().nullable(),
+    replacesClassId: z.number().int().positive().nullable(),
+    startDate: requiredIsoDateSchema("Start date"),
+    endDate: requiredIsoDateSchema("End date"),
+    note: nullableTrimmedString(300, "Note"),
+  })
+  .refine((data) => data.startDate <= data.endDate, {
+    message: "End date must be on or after start date.",
+  });
+
+export const calendarRosterUndoSchema = z.object({
+  createdIds: z.array(z.number().int().positive()).default([]),
+  restoredRows: z.array(enrollmentOverrideSnapshotSchema).default([]),
+});
+
 export const approveIncomingPaymentSchema = z.object({
   householdId: z
     .number({ error: "Household is required." })

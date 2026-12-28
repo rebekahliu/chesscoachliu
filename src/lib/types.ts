@@ -203,6 +203,9 @@ export interface CalendarScheduledStudentDto {
   enrollmentSource: CalendarScheduledEnrollmentSource;
   overrideId: number | null;
   replacedClassName: string | null;
+  overrideNote?: string | null;
+  overrideStartDate?: string | null;
+  overrideEndDate?: string | null;
 }
 
 export interface CalendarAwayStudentDto {
@@ -211,6 +214,24 @@ export interface CalendarAwayStudentDto {
   kind: "switch" | "pause";
   targetClassName: string | null;
   overrideId: number;
+  overrideNote?: string | null;
+  overrideStartDate?: string | null;
+  overrideEndDate?: string | null;
+}
+
+export interface EnrollmentOverrideSnapshotDto {
+  studentId: number;
+  kind: EnrollmentOverrideKind;
+  classId: number | null;
+  replacesClassId: number | null;
+  startDate: string;
+  endDate: string;
+  note: string | null;
+}
+
+export interface CalendarRosterUndoPayload {
+  createdIds: number[];
+  restoredRows: EnrollmentOverrideSnapshotDto[];
 }
 
 export interface ClassScheduleDto {

@@ -24,6 +24,7 @@ import {
   formatIsoDateShort,
   formatIsoDateWithWeekday,
   getCurrentPacificTime,
+  getDayOfWeekFromIsoDate,
   getPacificWeekStart,
   isoToPacificDateTimeInput,
   pacificDateTimeToIso,
@@ -40,6 +41,8 @@ import {
   type AvailabilityOverrideKind,
   type AvailabilityRuleDto,
   type CalendarEventDto,
+  type CalendarRosterUndoPayload,
+  type CalendarScheduledStudentDto,
   type CalendarStudentOption,
   type ClassDto,
   type ClassLocation,
@@ -351,6 +354,24 @@ export default function CalendarClient({
   const [moveRepeatWeeks, setMoveRepeatWeeks] = useState("1");
   const [moveNote, setMoveNote] = useState("");
 
+  // Inline single-date roster management state (Event Detail Modal)
+  const [rosterBusy, setRosterBusy] = useState(false);
+  const [rosterError, setRosterError] = useState<string | null>(null);
+  const [rosterAddStudentId, setRosterAddStudentId] = useState("");
+  const [rosterAddQuery, setRosterAddQuery] = useState("");
+  const [rosterAddOpen, setRosterAddOpen] = useState(false);
+  const [rosterAddHighlightIdx, setRosterAddHighlightIdx] = useState(0);
+  const rosterAddComboRef = useRef<HTMLDivElement | null>(null);
+  const rosterAddInputRef = useRef<HTMLInputElement | null>(null);
+  const [switchingStudent, setSwitchingStudent] =
+    useState<CalendarScheduledStudentDto | null>(null);
+  const [switchTargetMode, setSwitchTargetMode] = useState<"week" | "custom">(
+    "week"
+  );
+  const [switchTargetEventKey, setSwitchTargetEventKey] = useState("");
+  const [switchCustomClassId, setSwitchCustomClassId] = useState("");
+  const [switchCustomDate, setSwitchCustomDate] = useState("");
+
   // Quick slot action state (when clicking an open slot block)
   const [slotAction, setSlotAction] = useState<{
     date: string;
@@ -577,6 +598,16 @@ export default function CalendarClient({
       setSlotAction(null);
       setLogModalEvent(null);
       setCancelDayOpen(false);
+      setRosterError(null);
+      setRosterAddStudentId("");
+      setRosterAddQuery("");
+      setRosterAddOpen(false);
+      setRosterAddHighlightIdx(0);
+      setSwitchingStudent(null);
+      setSwitchTargetMode("week");
+      setSwitchTargetEventKey("");
+      setSwitchCustomClassId("");
+      setSwitchCustomDate("");
     };
   }, []);
 
@@ -749,9 +780,487 @@ export default function CalendarClient({
   const nowTopPx =
     ((nowPacific.minutesFromMidnight - minHour * 60) / 60) * HOUR_HEIGHT;
 
+  // Inline single-date roster helpers & candidates
+  const resetRosterUiState = useCallback(() => {
+    setRosterError(null);
+    setRosterAddStudentId("");
+    setRosterAddQuery("");
+    setRosterAddOpen(false);
+    setRosterAddHighlightIdx(0);
+    setSwitchingStudent(null);
+    setSwitchTargetMode("week");
+    setSwitchTargetEventKey("");
+    setSwitchCustomClassId("");
+    setSwitchCustomDate("");
+  }, []);
+
+  useEffect(() => {
+    if (!rosterAddOpen) return;
+    function handleOutsideMouseDown(e: MouseEvent) {
+      if (
+        rosterAddComboRef.current &&
+        !rosterAddComboRef.current.contains(e.target as Node)
+      ) {
+        setRosterAddOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideMouseDown);
+    return () =>
+      document.removeEventListener("mousedown", handleOutsideMouseDown);
+  }, [rosterAddOpen]);
+
+  const closeEventModal = useCallback(() => {
+    setSelectedEvent(null);
+    resetRosterUiState();
+  }, [resetRosterUiState]);
+
+  const findSuggestedDateForClass = useCallback(
+    (classId: number, anchorDate: string): string => {
+      const cls = classes.find((c) => c.id === classId);
+      if (!cls || cls.schedules.length === 0) return anchorDate;
+      const dows = new Set(cls.schedules.map((s) => s.dayOfWeek));
+      for (let offset = 0; offset < 7; offset++) {
+        const candidate = addDaysToIsoDate(anchorDate, offset);
+        if (dows.has(getDayOfWeekFromIsoDate(candidate))) {
+          return candidate;
+        }
+      }
+      return anchorDate;
+    },
+    [classes]
+  );
+
+  const rosterAddOptions = useMemo(() => {
+    if (
+      !selectedEvent ||
+      selectedEvent.loggedSession !== null ||
+      selectedEvent.classId === null
+    ) {
+      return {
+        awayCandidates: [] as CalendarStudentOption[],
+        otherActiveCandidates: [] as CalendarStudentOption[],
+      };
+    }
+    const scheduledIds = new Set(
+      selectedEvent.scheduledStudents.map((s) => s.id)
+    );
+    const awayIds = new Set(selectedEvent.awayStudents.map((s) => s.id));
+    const awayCandidates: CalendarStudentOption[] = [];
+    const otherActiveCandidates: CalendarStudentOption[] = [];
+    for (const st of students) {
+      if (!st.isActive || scheduledIds.has(st.id)) continue;
+      if (awayIds.has(st.id)) {
+        awayCandidates.push(st);
+      } else {
+        otherActiveCandidates.push(st);
+      }
+    }
+    awayCandidates.sort((a, b) => a.name.localeCompare(b.name));
+    otherActiveCandidates.sort((a, b) => a.name.localeCompare(b.name));
+    return { awayCandidates, otherActiveCandidates };
+  }, [selectedEvent, students]);
+
+  const filteredRosterAddItems = useMemo(() => {
+    const q = rosterAddQuery.trim().toLowerCase();
+    const filterAndSort = (
+      list: CalendarStudentOption[],
+      isAway: boolean
+    ) => {
+      const matched = q
+        ? list.filter((st) => st.name.toLowerCase().includes(q))
+        : list;
+      const sorted = q
+        ? [...matched].sort((a, b) => {
+            const aPrefix = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+            const bPrefix = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+            if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+            return a.name.localeCompare(b.name);
+          })
+        : matched;
+      return sorted.map((student) => ({ student, isAway }));
+    };
+    return [
+      ...filterAndSort(rosterAddOptions.awayCandidates, true),
+      ...filterAndSort(rosterAddOptions.otherActiveCandidates, false),
+    ];
+  }, [rosterAddOptions, rosterAddQuery]);
+
+  const resolvedAddStudent = useMemo(() => {
+    const allCandidates = [
+      ...rosterAddOptions.awayCandidates,
+      ...rosterAddOptions.otherActiveCandidates,
+    ];
+    if (rosterAddStudentId) {
+      const sid = Number(rosterAddStudentId);
+      const exactById = allCandidates.find((s) => s.id === sid);
+      if (exactById) return exactById;
+    }
+    const q = rosterAddQuery.trim().toLowerCase();
+    if (!q) return null;
+    const exactMatches = allCandidates.filter(
+      (s) => s.name.toLowerCase() === q
+    );
+    return exactMatches.length === 1 ? exactMatches[0] : null;
+  }, [rosterAddOptions, rosterAddStudentId, rosterAddQuery]);
+
+  function handleSelectRosterAddStudent(student: CalendarStudentOption) {
+    setRosterAddStudentId(String(student.id));
+    setRosterAddQuery(student.name);
+    setRosterAddOpen(false);
+    setRosterAddHighlightIdx(0);
+  }
+
+  function handleClearRosterAddSearch(e: React.MouseEvent<HTMLButtonElement>) {
+    e.preventDefault();
+    setRosterAddQuery("");
+    setRosterAddStudentId("");
+    setRosterAddOpen(true);
+    setRosterAddHighlightIdx(0);
+    rosterAddInputRef.current?.focus();
+  }
+
+  function handleToggleRosterAddMenu(e: React.MouseEvent<HTMLButtonElement>) {
+    e.preventDefault();
+    setRosterAddOpen((prev) => !prev);
+    rosterAddInputRef.current?.focus();
+  }
+
+  const selectedScheduledStudents = selectedEvent
+    ? getScheduledStudents(selectedEvent)
+    : [];
+  const canEditSelectedRoster =
+    dbReady && selectedEvent !== null && selectedEvent.classId !== null;
+  const selectedEventDateLabel = selectedEvent
+    ? formatIsoDateShort(selectedEvent.date)
+    : "";
+  const isSelectedEventAtCapacity =
+    selectedEvent !== null &&
+    selectedEvent.capacity !== null &&
+    selectedScheduledStudents.length >= selectedEvent.capacity;
+  const totalRosterAddCandidates =
+    rosterAddOptions.awayCandidates.length +
+    rosterAddOptions.otherActiveCandidates.length;
+  const filteredRosterAddAway = filteredRosterAddItems.filter(
+    (item) => item.isAway
+  );
+  const filteredRosterAddOther = filteredRosterAddItems.filter(
+    (item) => !item.isAway
+  );
+  const clampedRosterAddHighlightIdx =
+    filteredRosterAddItems.length > 0
+      ? Math.min(rosterAddHighlightIdx, filteredRosterAddItems.length - 1)
+      : 0;
+  const activeRosterAddOptionId =
+    rosterAddOpen && filteredRosterAddItems[clampedRosterAddHighlightIdx]
+      ? `cal-roster-opt-${filteredRosterAddItems[clampedRosterAddHighlightIdx].student.id}`
+      : undefined;
+
+  const getWeekSwitchTargets = useCallback(
+    (sourceEvent: CalendarEventDto, studentId: number): CalendarEventDto[] => {
+      const list: CalendarEventDto[] = [];
+      for (const day of calendar.days) {
+        for (const ev of day.events) {
+          if (ev.loggedSession !== null || ev.classId === null) continue;
+          if (
+            ev.classId === sourceEvent.classId &&
+            ev.date === sourceEvent.date
+          ) {
+            continue;
+          }
+          if (ev.scheduledStudents.some((s) => s.id === studentId)) continue;
+          list.push(ev);
+        }
+      }
+      list.sort((a, b) =>
+        a.date !== b.date
+          ? a.date.localeCompare(b.date)
+          : a.startMin - b.startMin
+      );
+      return list;
+    },
+    [calendar.days]
+  );
+
+  const weekSwitchTargets = useMemo(() => {
+    if (!selectedEvent || !switchingStudent) return [];
+    return getWeekSwitchTargets(selectedEvent, switchingStudent.id);
+  }, [selectedEvent, switchingStudent, getWeekSwitchTargets]);
+
+  function openSwitchStudentPanel(st: CalendarScheduledStudentDto) {
+    if (!selectedEvent) return;
+    setRosterError(null);
+    if (switchingStudent?.id === st.id) {
+      setSwitchingStudent(null);
+      return;
+    }
+    const targets = getWeekSwitchTargets(selectedEvent, st.id);
+    const defaultCustomClass =
+      classes.find((c) => c.id !== selectedEvent.classId) ?? classes[0] ?? null;
+    const defaultCustomDate = defaultCustomClass
+      ? findSuggestedDateForClass(defaultCustomClass.id, selectedEvent.date)
+      : selectedEvent.date;
+
+    setSwitchingStudent(st);
+    if (targets.length > 0) {
+      setSwitchTargetMode("week");
+      setSwitchTargetEventKey(targets[0].key);
+    } else {
+      setSwitchTargetMode("custom");
+      setSwitchTargetEventKey("");
+    }
+    setSwitchCustomClassId(
+      defaultCustomClass ? String(defaultCustomClass.id) : ""
+    );
+    setSwitchCustomDate(defaultCustomDate);
+  }
+
+  async function handleUndoCalendarRoster(
+    undo: CalendarRosterUndoPayload,
+    successMsg: string
+  ) {
+    setRosterBusy(true);
+    setRosterError(null);
+    try {
+      const res = await fetch("/api/enrollment-overrides/calendar-action", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(undo),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data.error ?? "Failed to undo class roster change.";
+        setRosterError(msg);
+        setError(msg);
+        return;
+      }
+      showToast(successMsg);
+      await refreshCurrentWeek();
+    } catch {
+      const msg = "Network error while undoing class roster change.";
+      setRosterError(msg);
+      setError(msg);
+    } finally {
+      setRosterBusy(false);
+    }
+  }
+
+  async function handleCalendarRosterRemove(
+    ev: CalendarEventDto,
+    st: CalendarScheduledStudentDto
+  ) {
+    if (!dbReady || rosterBusy || ev.classId === null) return;
+    setRosterBusy(true);
+    setRosterError(null);
+    try {
+      const res = await fetch("/api/enrollment-overrides/calendar-action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "remove",
+          studentId: st.id,
+          classId: ev.classId,
+          date: ev.date,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRosterError(data.error ?? "Failed to remove student for this date.");
+        return;
+      }
+      if (switchingStudent?.id === st.id) {
+        setSwitchingStudent(null);
+      }
+      const undo = data.undo as CalendarRosterUndoPayload | undefined;
+      const dateLabel = formatIsoDateShort(ev.date);
+      const toastMsg =
+        st.enrollmentSource === "temp_switch" && st.replacedClassName
+          ? `Removed ${st.name} from ${ev.title} (returned to ${st.replacedClassName})`
+          : `Removed ${st.name} from ${ev.title} (${dateLabel})`;
+      showToast(
+        toastMsg,
+        undo
+          ? {
+              undoLabel: "Undo",
+              onUndo: () =>
+                handleUndoCalendarRoster(
+                  undo,
+                  `Restored ${st.name} to ${ev.title} (${dateLabel})`
+                ),
+            }
+          : undefined
+      );
+      await refreshCurrentWeek();
+    } catch {
+      setRosterError("Network error while updating class roster.");
+    } finally {
+      setRosterBusy(false);
+    }
+  }
+
+  async function handleCalendarRosterAdd(
+    ev: CalendarEventDto,
+    studentId: number,
+    studentName: string
+  ) {
+    if (!dbReady || rosterBusy || ev.classId === null) return;
+    setRosterBusy(true);
+    setRosterError(null);
+    try {
+      const res = await fetch("/api/enrollment-overrides/calendar-action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "add",
+          studentId,
+          classId: ev.classId,
+          date: ev.date,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRosterError(data.error ?? "Failed to add student for this date.");
+        return;
+      }
+      setRosterAddStudentId("");
+      setRosterAddQuery("");
+      setRosterAddOpen(false);
+      setRosterAddHighlightIdx(0);
+      const undo = data.undo as CalendarRosterUndoPayload | undefined;
+      const dateLabel = formatIsoDateShort(ev.date);
+      const restored = data.summary === "restored";
+      const toastMsg = restored
+        ? `Restored ${studentName} to ${ev.title} (${dateLabel})`
+        : `Added ${studentName} to ${ev.title} (${dateLabel})`;
+      showToast(
+        toastMsg,
+        undo
+          ? {
+              undoLabel: "Undo",
+              onUndo: () =>
+                handleUndoCalendarRoster(
+                  undo,
+                  `Undid ${restored ? "restore" : "add"} of ${studentName}`
+                ),
+            }
+          : undefined
+      );
+      await refreshCurrentWeek();
+    } catch {
+      setRosterError("Network error while updating class roster.");
+    } finally {
+      setRosterBusy(false);
+    }
+  }
+
+  async function handleCalendarRosterSwitch(e: React.FormEvent) {
+    e.preventDefault();
+    if (
+      !dbReady ||
+      rosterBusy ||
+      !selectedEvent ||
+      !switchingStudent ||
+      selectedEvent.classId === null
+    ) {
+      return;
+    }
+
+    let toClassId: number | null = null;
+    let toDate = "";
+    let toLabel = "";
+
+    if (switchTargetMode === "week") {
+      const targetEv = weekSwitchTargets.find(
+        (ev) => ev.key === switchTargetEventKey
+      );
+      if (!targetEv || targetEv.classId === null) {
+        setRosterError("Select a target class to switch to.");
+        return;
+      }
+      toClassId = targetEv.classId;
+      toDate = targetEv.date;
+      toLabel =
+        targetEv.date === selectedEvent.date
+          ? targetEv.title
+          : `${targetEv.title} (${formatIsoDateShort(targetEv.date)})`;
+    } else {
+      const parsedClassId = Number(switchCustomClassId);
+      if (!Number.isInteger(parsedClassId) || parsedClassId <= 0) {
+        setRosterError("Select a target class.");
+        return;
+      }
+      if (!switchCustomDate) {
+        setRosterError("Select a target date.");
+        return;
+      }
+      const targetCls = classes.find((c) => c.id === parsedClassId);
+      toClassId = parsedClassId;
+      toDate = switchCustomDate;
+      const clsName = targetCls?.name ?? "class";
+      toLabel =
+        toDate === selectedEvent.date
+          ? clsName
+          : `${clsName} (${formatIsoDateShort(toDate)})`;
+    }
+
+    if (
+      toClassId === selectedEvent.classId &&
+      toDate === selectedEvent.date
+    ) {
+      setRosterError(
+        "Target class and date must be different from the current class."
+      );
+      return;
+    }
+
+    setRosterBusy(true);
+    setRosterError(null);
+    const studentName = switchingStudent.name;
+    const fromTitle = selectedEvent.title;
+    try {
+      const res = await fetch("/api/enrollment-overrides/calendar-action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "switch",
+          studentId: switchingStudent.id,
+          fromClassId: selectedEvent.classId,
+          fromDate: selectedEvent.date,
+          toClassId,
+          toDate,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRosterError(data.error ?? "Failed to switch student.");
+        return;
+      }
+      setSwitchingStudent(null);
+      const undo = data.undo as CalendarRosterUndoPayload | undefined;
+      showToast(
+        `Switched ${studentName} to ${toLabel}`,
+        undo
+          ? {
+              undoLabel: "Undo",
+              onUndo: () =>
+                handleUndoCalendarRoster(
+                  undo,
+                  `Reverted ${studentName} back to ${fromTitle}`
+                ),
+            }
+          : undefined
+      );
+      await refreshCurrentWeek();
+    } catch {
+      setRosterError("Network error while switching student.");
+    } finally {
+      setRosterBusy(false);
+    }
+  }
+
   // Handlers: open modals
   function openEventModal(ev: CalendarEventDto) {
     setError(null);
+    resetRosterUiState();
     setLogModalEvent(null);
     setSelectedEvent(ev);
     setEventMode("details");
@@ -1398,7 +1907,7 @@ export default function CalendarClient({
         );
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          setError(data.error ?? "Failed to delete irregular class.");
+          setError(data.error ?? "Failed to delete session.");
           return;
         }
         const restorePayload = {
@@ -1427,14 +1936,14 @@ export default function CalendarClient({
               });
               const undoData = await undoRes.json().catch(() => ({}));
               if (!undoRes.ok) {
-                setError(undoData.error ?? "Failed to restore irregular class.");
+                setError(undoData.error ?? "Failed to restore session.");
                 return;
               }
               setSubmitting(false);
               showToast(`Restored ${ev.title}`);
               await refreshCurrentWeek();
             } catch {
-              setError("Network error while restoring irregular class.");
+              setError("Network error while restoring session.");
             } finally {
               setSubmitting(false);
             }
@@ -2011,7 +2520,7 @@ export default function CalendarClient({
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error ?? "Failed to save irregular class.");
+        setError(data.error ?? "Failed to save session.");
         return;
       }
       setIrregularOpen(false);
@@ -2019,15 +2528,15 @@ export default function CalendarClient({
       showToast(
         editingIrregularId !== null
           ? editScope === "series"
-            ? "Updated irregular class series"
-            : "Updated irregular class"
+            ? "Updated session series"
+            : "Updated session"
           : wks > 1
-            ? `Scheduled irregular class for ${wks} weeks`
-            : "Scheduled irregular class"
+            ? `Added session for ${wks} weeks`
+            : "Added session"
       );
       await refreshCurrentWeek();
     } catch {
-      setError("Network error while saving irregular class.");
+      setError("Network error while saving session.");
     } finally {
       setSubmitting(false);
     }
@@ -2241,7 +2750,7 @@ export default function CalendarClient({
             disabled={!dbReady}
             onClick={() => openIrregularModal()}
           >
-            + Pre-schedule Class
+            + Add Session
           </button>
         </div>
       </div>
@@ -2263,7 +2772,9 @@ export default function CalendarClient({
 
       {toast && (
         <div
-          className="banner banner-ok cal-toast-banner"
+          className={`banner banner-ok cal-toast-banner${
+            selectedEvent ? " cal-toast-banner-modal" : ""
+          }`}
           role="status"
           style={{ marginBottom: 0 }}
         >
@@ -2272,7 +2783,7 @@ export default function CalendarClient({
             <button
               type="button"
               className="btn btn-secondary btn-xs cal-toast-undo"
-              disabled={submitting}
+              disabled={submitting || rosterBusy}
               onClick={() => {
                 const fn = toast.onUndo;
                 if (toastTimerRef.current !== null) {
@@ -2378,7 +2889,7 @@ export default function CalendarClient({
             </span>
             <span
               className="week-legend-item"
-              title="Future class at capacity or booked irregular class"
+              title="Future class at capacity or booked session"
             >
               <span className="week-legend-dot cal-dot-future-full" />
               Full
@@ -2622,7 +3133,7 @@ export default function CalendarClient({
                               slot.endTime
                             )} (${formatDurationShort(
                               slot.durationMin
-                            )}). Click to pre-schedule or block.`}
+                            )}). Click to add a session or block.`}
                             onClick={(e) => {
                               const offsetY =
                                 e.clientY -
@@ -2889,32 +3400,11 @@ export default function CalendarClient({
                                   <span className="week-event-time tabular">
                                     {timeLabel}
                                   </span>
-                                  {visualState === "past-unlogged" && (
-                                    <span className="cal-pill cal-pill-unlogged tabular">
-                                      {ev.capacity !== null
-                                        ? `${scheduledCount}/${ev.capacity}`
-                                        : String(scheduledCount)}
-                                    </span>
-                                  )}
                                   {visualState === "past-logged" && (
                                     <span className="cal-pill cal-pill-logged tabular">
                                       {String(loggedCount)}
                                     </span>
                                   )}
-                                  {isFuture &&
-                                    ev.capacity !== null && (
-                                      <span
-                                        className={`cal-pill tabular ${
-                                          visualState === "future-full"
-                                            ? "cal-pill-full"
-                                            : "cal-pill-cap"
-                                        }`}
-                                      >
-                                        {visualState === "future-full"
-                                          ? `Full ${scheduledCount}/${ev.capacity}`
-                                          : `${scheduledCount}/${ev.capacity}`}
-                                      </span>
-                                    )}
                                   {isFuture &&
                                     ev.source === "irregular" &&
                                     ev.capacity === null && (
@@ -3107,7 +3597,7 @@ export default function CalendarClient({
           <div>
             <h2 className="card-title">Open Slots This Week</h2>
             <p className="card-subtitle">
-              Click any open slot to pre-schedule an irregular class.
+              Click any open slot to add a session.
             </p>
           </div>
           {weekExceptions.length > 0 && (
@@ -3348,7 +3838,7 @@ export default function CalendarClient({
                     })
                   }
                 >
-                  Pre-schedule Irregular Class Here
+                  Add Session Here
                 </button>
                 <button
                   type="button"
@@ -3374,7 +3864,7 @@ export default function CalendarClient({
       {selectedEvent && (
         <div
           className="modal-backdrop"
-          onClick={() => setSelectedEvent(null)}
+          onClick={closeEventModal}
         >
           <div
             className="modal-panel"
@@ -3395,7 +3885,7 @@ export default function CalendarClient({
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={() => setSelectedEvent(null)}
+                onClick={closeEventModal}
               >
                 Close
               </button>
@@ -3458,7 +3948,7 @@ export default function CalendarClient({
                           ? "Duration override"
                           : "Temporarily moved"
                         : selectedEvent.source === "irregular"
-                          ? "Irregular class"
+                          ? "Added session"
                           : "Permanent weekly slot"}
                     </span>
                     <span className="badge badge-neutral">
@@ -3481,11 +3971,7 @@ export default function CalendarClient({
                 )}
               </div>
 
-              {(() => {
-                const selectedScheduledStudents =
-                  getScheduledStudents(selectedEvent);
-                if (selectedEvent.loggedSession) {
-                  return (
+              {selectedEvent.loggedSession ? (
                     <div className="cal-logged-summary">
                       <div className="cal-logged-summary-row">
                         <strong>
@@ -3534,25 +4020,63 @@ export default function CalendarClient({
                         </span>
                       )}
                     </div>
-                  );
-                }
-
-                return (
+              ) : (
                   <div className="cal-logged-summary">
                     <div className="cal-logged-summary-row">
-                      <strong>Scheduled Students</strong>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "baseline",
+                          gap: 8,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <strong>Scheduled Students</strong>
+                        {canEditSelectedRoster && (
+                          <span className="cal-roster-scope-hint">
+                            This date only
+                          </span>
+                        )}
+                      </div>
                       <span className="tabular sub-text">
                         {selectedEvent.capacity !== null
                           ? `${selectedScheduledStudents.length} / ${selectedEvent.capacity} enrolled`
                           : `${selectedScheduledStudents.length} ${selectedScheduledStudents.length === 1 ? "student" : "students"}`}
                       </span>
                     </div>
+
+                    {rosterError && (
+                      <div
+                        className="banner banner-err"
+                        role="alert"
+                        style={{
+                          marginTop: 8,
+                          marginBottom: 0,
+                          padding: "7px 10px",
+                          fontSize: "0.82rem",
+                        }}
+                      >
+                        <span>{rosterError}</span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setRosterError(null)}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
+
                     {selectedScheduledStudents.length > 0 ? (
-                      <div className="chips" style={{ marginTop: 6 }}>
+                      <div className="chips" style={{ marginTop: 8 }}>
                         {selectedScheduledStudents.map((st) => {
                           const isTemp =
                             st.enrollmentSource === "temp_add" ||
                             st.enrollmentSource === "temp_switch";
+                          const isMultiDay =
+                            Boolean(st.overrideStartDate) &&
+                            Boolean(st.overrideEndDate) &&
+                            st.overrideStartDate !== st.overrideEndDate;
                           const suffix =
                             st.enrollmentSource === "temp_switch" &&
                             st.replacedClassName
@@ -3560,6 +4084,78 @@ export default function CalendarClient({
                               : isTemp
                                 ? " · temp"
                                 : "";
+                          const tooltipParts: string[] = [];
+                          if (st.overrideNote) {
+                            tooltipParts.push(st.overrideNote);
+                          }
+                          if (isMultiDay) {
+                            tooltipParts.push(
+                              `Temporary range: ${formatIsoDateShort(st.overrideStartDate!)} – ${formatIsoDateShort(st.overrideEndDate!)}`
+                            );
+                          }
+                          const tooltip =
+                            tooltipParts.length > 0
+                              ? tooltipParts.join(" · ")
+                              : undefined;
+
+                          if (
+                            canEditSelectedRoster &&
+                            st.enrollmentSource !== "irregular"
+                          ) {
+                            const isSwitchingThis =
+                              switchingStudent?.id === st.id;
+                            return (
+                              <span
+                                key={st.id}
+                                className={`badge ${
+                                  isTemp ? "badge-brass" : "badge-info"
+                                } cal-roster-chip${
+                                  isSwitchingThis
+                                    ? " cal-roster-chip-active"
+                                    : ""
+                                }`}
+                                title={tooltip}
+                              >
+                                <Link
+                                  href={`/students/${st.id}`}
+                                  className="cal-student-link"
+                                >
+                                  {st.name}
+                                  {suffix}
+                                </Link>
+                                <button
+                                  type="button"
+                                  className="cal-roster-chip-btn"
+                                  disabled={rosterBusy}
+                                  aria-label={`Switch ${st.name} to another class`}
+                                  title="Switch to another class (this date)"
+                                  onClick={() => openSwitchStudentPanel(st)}
+                                >
+                                  ⇄
+                                </button>
+                                <button
+                                  type="button"
+                                  className="cal-roster-chip-btn cal-roster-chip-btn-danger"
+                                  disabled={rosterBusy}
+                                  aria-label={`Remove ${st.name} from this date`}
+                                  title={
+                                    isMultiDay
+                                      ? "Remove from this date only"
+                                      : "Remove for this date"
+                                  }
+                                  onClick={() =>
+                                    void handleCalendarRosterRemove(
+                                      selectedEvent,
+                                      st
+                                    )
+                                  }
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            );
+                          }
+
                           return (
                             <Link
                               key={st.id}
@@ -3567,6 +4163,7 @@ export default function CalendarClient({
                               className={`badge ${
                                 isTemp ? "badge-brass" : "badge-info"
                               } cal-student-link`}
+                              title={tooltip}
                             >
                               {st.name}
                               {suffix}
@@ -3577,37 +4174,498 @@ export default function CalendarClient({
                     ) : (
                       <span
                         className="sub-text"
-                        style={{ marginTop: 4, display: "block" }}
+                        style={{ marginTop: 6, display: "block" }}
                       >
                         No students scheduled for this class yet.
                       </span>
                     )}
+
+                    {canEditSelectedRoster && switchingStudent && (
+                      <form
+                        className="cal-roster-inline-panel"
+                        onSubmit={handleCalendarRosterSwitch}
+                      >
+                        <div className="cal-roster-inline-header">
+                          <strong>
+                            Switch {switchingStudent.name} ({selectedEventDateLabel})
+                          </strong>
+                          <div className="cal-roster-mode-toggle">
+                            <button
+                              type="button"
+                              className={`btn btn-xs ${
+                                switchTargetMode === "week"
+                                  ? "btn-primary"
+                                  : "btn-ghost"
+                              }`}
+                              disabled={
+                                rosterBusy || weekSwitchTargets.length === 0
+                              }
+                              onClick={() => {
+                                setSwitchTargetMode("week");
+                                if (
+                                  !weekSwitchTargets.some(
+                                    (ev) => ev.key === switchTargetEventKey
+                                  ) &&
+                                  weekSwitchTargets[0]
+                                ) {
+                                  setSwitchTargetEventKey(
+                                    weekSwitchTargets[0].key
+                                  );
+                                }
+                              }}
+                            >
+                              This week&apos;s classes
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn btn-xs ${
+                                switchTargetMode === "custom"
+                                  ? "btn-primary"
+                                  : "btn-ghost"
+                              }`}
+                              disabled={rosterBusy}
+                              onClick={() => setSwitchTargetMode("custom")}
+                            >
+                              Different week / date…
+                            </button>
+                          </div>
+                        </div>
+
+                        {switchTargetMode === "week" ? (
+                          weekSwitchTargets.length > 0 ? (
+                            <select
+                              className="select select-sm"
+                              aria-label="Target class in current week"
+                              value={switchTargetEventKey}
+                              disabled={rosterBusy}
+                              onChange={(e) =>
+                                setSwitchTargetEventKey(e.target.value)
+                              }
+                            >
+                              {weekSwitchTargets.map((ev) => (
+                                <option key={ev.key} value={ev.key}>
+                                  {formatIsoDateWithWeekday(ev.date)},{" "}
+                                  {formatTime12h(ev.startTime)} · {ev.title}
+                                  {ev.capacity !== null &&
+                                  ev.enrolledCount !== null
+                                    ? ` (${ev.enrolledCount}/${ev.capacity})`
+                                    : ""}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="sub-text">
+                              No other eligible classes in this week.
+                            </span>
+                          )
+                        ) : (
+                          <div className="cal-roster-custom-switch-grid">
+                            <select
+                              className="select select-sm"
+                              aria-label="Target class"
+                              value={switchCustomClassId}
+                              disabled={rosterBusy}
+                              onChange={(e) => {
+                                const nextId = e.target.value;
+                                setSwitchCustomClassId(nextId);
+                                const parsed = Number(nextId);
+                                if (Number.isInteger(parsed) && parsed > 0) {
+                                  setSwitchCustomDate(
+                                    findSuggestedDateForClass(
+                                      parsed,
+                                      selectedEvent.date
+                                    )
+                                  );
+                                }
+                              }}
+                            >
+                              <option value="">Select class…</option>
+                              {classes.map((cls) => (
+                                <option key={cls.id} value={String(cls.id)}>
+                                  {cls.name} ({cls.location})
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="date"
+                              className="input input-sm tabular"
+                              aria-label="Target date"
+                              required
+                              disabled={rosterBusy}
+                              value={switchCustomDate}
+                              onChange={(e) =>
+                                setSwitchCustomDate(e.target.value)
+                              }
+                            />
+                          </div>
+                        )}
+
+                        <div className="cal-roster-inline-actions">
+                          <span className="form-hint" style={{ margin: 0 }}>
+                            Applies to this date only; permanent roster stays
+                            unchanged.
+                          </span>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={rosterBusy}
+                              onClick={() => setSwitchingStudent(null)}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              className="btn btn-primary btn-sm"
+                              disabled={
+                                rosterBusy ||
+                                (switchTargetMode === "week"
+                                  ? !switchTargetEventKey
+                                  : !switchCustomClassId || !switchCustomDate)
+                              }
+                            >
+                              {rosterBusy ? "Saving…" : "Confirm Switch"}
+                            </button>
+                          </div>
+                        </div>
+                      </form>
+                    )}
+
+                    {canEditSelectedRoster && (
+                      <>
+                        <form
+                          className="cal-roster-add-row"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (!resolvedAddStudent) return;
+                            void handleCalendarRosterAdd(
+                              selectedEvent,
+                              resolvedAddStudent.id,
+                              resolvedAddStudent.name
+                            );
+                          }}
+                        >
+                          <div
+                            ref={rosterAddComboRef}
+                            className="cal-roster-combobox"
+                          >
+                            <input
+                              ref={rosterAddInputRef}
+                              type="text"
+                              role="combobox"
+                              aria-autocomplete="list"
+                              aria-expanded={rosterAddOpen}
+                              aria-controls="cal-roster-add-listbox"
+                              aria-activedescendant={activeRosterAddOptionId}
+                              aria-label={`Add student for ${selectedEventDateLabel}`}
+                              autoComplete="off"
+                              className="input input-sm cal-roster-combobox-input"
+                              placeholder={`Type to add student for ${selectedEventDateLabel}…`}
+                              value={rosterAddQuery}
+                              disabled={rosterBusy}
+                              onFocus={() => {
+                                setRosterAddOpen(true);
+                                setRosterAddHighlightIdx(0);
+                              }}
+                              onChange={(e) => {
+                                setRosterAddQuery(e.target.value);
+                                setRosterAddStudentId("");
+                                setRosterAddOpen(true);
+                                setRosterAddHighlightIdx(0);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "ArrowDown") {
+                                  e.preventDefault();
+                                  if (!rosterAddOpen) {
+                                    setRosterAddOpen(true);
+                                    setRosterAddHighlightIdx(0);
+                                  } else if (
+                                    filteredRosterAddItems.length > 0
+                                  ) {
+                                    setRosterAddHighlightIdx(
+                                      (clampedRosterAddHighlightIdx + 1) %
+                                        filteredRosterAddItems.length
+                                    );
+                                  }
+                                } else if (e.key === "ArrowUp") {
+                                  e.preventDefault();
+                                  if (!rosterAddOpen) {
+                                    setRosterAddOpen(true);
+                                    setRosterAddHighlightIdx(
+                                      Math.max(
+                                        0,
+                                        filteredRosterAddItems.length - 1
+                                      )
+                                    );
+                                  } else if (
+                                    filteredRosterAddItems.length > 0
+                                  ) {
+                                    setRosterAddHighlightIdx(
+                                      (clampedRosterAddHighlightIdx -
+                                        1 +
+                                        filteredRosterAddItems.length) %
+                                        filteredRosterAddItems.length
+                                    );
+                                  }
+                                } else if (e.key === "Escape") {
+                                  if (rosterAddOpen) {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setRosterAddOpen(false);
+                                  }
+                                } else if (e.key === "Enter") {
+                                  if (
+                                    rosterAddOpen &&
+                                    filteredRosterAddItems.length > 0 &&
+                                    !resolvedAddStudent
+                                  ) {
+                                    e.preventDefault();
+                                    handleSelectRosterAddStudent(
+                                      filteredRosterAddItems[
+                                        clampedRosterAddHighlightIdx
+                                      ].student
+                                    );
+                                  }
+                                }
+                              }}
+                            />
+                            {rosterAddQuery ? (
+                              <button
+                                type="button"
+                                className="cal-roster-combobox-toggle"
+                                aria-label="Clear student search"
+                                disabled={rosterBusy}
+                                onMouseDown={handleClearRosterAddSearch}
+                              >
+                                ×
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="cal-roster-combobox-toggle"
+                                aria-label={
+                                  rosterAddOpen
+                                    ? "Hide student list"
+                                    : "Show student list"
+                                }
+                                disabled={rosterBusy}
+                                tabIndex={-1}
+                                onMouseDown={handleToggleRosterAddMenu}
+                              >
+                                ▾
+                              </button>
+                            )}
+                            {rosterAddOpen && !rosterBusy && (
+                              <div
+                                id="cal-roster-add-listbox"
+                                role="listbox"
+                                className="cal-roster-combobox-menu"
+                              >
+                                {totalRosterAddCandidates === 0 ? (
+                                  <div className="cal-roster-combobox-empty">
+                                    All active students are already scheduled.
+                                  </div>
+                                ) : filteredRosterAddItems.length === 0 ? (
+                                  <div className="cal-roster-combobox-empty">
+                                    No matching students.
+                                  </div>
+                                ) : (
+                                  <>
+                                    {filteredRosterAddAway.length > 0 && (
+                                      <>
+                                        <div className="cal-roster-combobox-group-label">
+                                          Temporarily away (restore)
+                                        </div>
+                                        {filteredRosterAddAway.map(
+                                          (item, idx) => (
+                                            <button
+                                              key={item.student.id}
+                                              id={`cal-roster-opt-${item.student.id}`}
+                                              type="button"
+                                              role="option"
+                                              aria-selected={
+                                                String(item.student.id) ===
+                                                rosterAddStudentId
+                                              }
+                                              className={`cal-roster-combobox-option${
+                                                idx ===
+                                                clampedRosterAddHighlightIdx
+                                                  ? " cal-roster-combobox-option-active"
+                                                  : ""
+                                              }`}
+                                              onMouseEnter={() =>
+                                                setRosterAddHighlightIdx(idx)
+                                              }
+                                              onMouseDown={(e) => {
+                                                e.preventDefault();
+                                                handleSelectRosterAddStudent(
+                                                  item.student
+                                                );
+                                              }}
+                                            >
+                                              <span>{item.student.name}</span>
+                                              <span className="cal-roster-combobox-tag">
+                                                away · restore
+                                              </span>
+                                            </button>
+                                          )
+                                        )}
+                                      </>
+                                    )}
+                                    {filteredRosterAddOther.length > 0 && (
+                                      <>
+                                        {filteredRosterAddAway.length > 0 && (
+                                          <div className="cal-roster-combobox-group-label">
+                                            Active students
+                                          </div>
+                                        )}
+                                        {filteredRosterAddOther.map(
+                                          (item, idx) => {
+                                            const flatIdx =
+                                              filteredRosterAddAway.length +
+                                              idx;
+                                            return (
+                                              <button
+                                                key={item.student.id}
+                                                id={`cal-roster-opt-${item.student.id}`}
+                                                type="button"
+                                                role="option"
+                                                aria-selected={
+                                                  String(item.student.id) ===
+                                                  rosterAddStudentId
+                                                }
+                                                className={`cal-roster-combobox-option${
+                                                  flatIdx ===
+                                                  clampedRosterAddHighlightIdx
+                                                    ? " cal-roster-combobox-option-active"
+                                                    : ""
+                                                }`}
+                                                onMouseEnter={() =>
+                                                  setRosterAddHighlightIdx(
+                                                    flatIdx
+                                                  )
+                                                }
+                                                onMouseDown={(e) => {
+                                                  e.preventDefault();
+                                                  handleSelectRosterAddStudent(
+                                                    item.student
+                                                  );
+                                                }}
+                                              >
+                                                <span>{item.student.name}</span>
+                                              </button>
+                                            );
+                                          }
+                                        )}
+                                      </>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="submit"
+                            className="btn btn-secondary btn-sm"
+                            disabled={rosterBusy || !resolvedAddStudent}
+                          >
+                            {rosterBusy ? "…" : "+ Add"}
+                          </button>
+                        </form>
+                        {isSelectedEventAtCapacity && (
+                          <div className="form-hint" style={{ marginTop: 4 }}>
+                            At capacity ({selectedScheduledStudents.length}/
+                            {selectedEvent.capacity}) — adding creates a makeup
+                            spot for this date.
+                          </div>
+                        )}
+                      </>
+                    )}
+
                     {selectedEvent.awayStudents.length > 0 && (
                       <>
                         <div
                           className="sub-text"
-                          style={{ marginTop: 8, fontSize: "0.78rem" }}
+                          style={{ marginTop: 10, fontSize: "0.78rem" }}
                         >
                           Temporarily away:
                         </div>
                         <div className="chips" style={{ marginTop: 4 }}>
-                          {selectedEvent.awayStudents.map((st) => (
-                            <Link
-                              key={`away-${st.id}-${st.overrideId}`}
-                              href={`/students/${st.id}`}
-                              className="badge badge-neutral cal-student-link"
-                            >
-                              {st.kind === "switch" && st.targetClassName
+                          {selectedEvent.awayStudents.map((st) => {
+                            const label =
+                              st.kind === "switch" && st.targetClassName
                                 ? `${st.name} → ${st.targetClassName}`
-                                : `${st.name} (paused)`}
-                            </Link>
-                          ))}
+                                : st.kind === "pause" &&
+                                    st.overrideNote?.startsWith("Switched to ")
+                                  ? `${st.name} · ${st.overrideNote}`
+                                  : `${st.name} (paused)`;
+                            const awayTooltipParts: string[] = [];
+                            if (st.overrideNote) {
+                              awayTooltipParts.push(st.overrideNote);
+                            }
+                            if (
+                              st.overrideStartDate &&
+                              st.overrideEndDate &&
+                              st.overrideStartDate !== st.overrideEndDate
+                            ) {
+                              awayTooltipParts.push(
+                                `Away range: ${formatIsoDateShort(st.overrideStartDate)} – ${formatIsoDateShort(st.overrideEndDate)}`
+                              );
+                            }
+                            const awayTooltip =
+                              awayTooltipParts.length > 0
+                                ? awayTooltipParts.join(" · ")
+                                : undefined;
+
+                            if (canEditSelectedRoster) {
+                              return (
+                                <span
+                                  key={`away-${st.id}-${st.overrideId}`}
+                                  className="badge badge-neutral cal-roster-chip"
+                                  title={awayTooltip}
+                                >
+                                  <Link
+                                    href={`/students/${st.id}`}
+                                    className="cal-student-link"
+                                  >
+                                    {label}
+                                  </Link>
+                                  <button
+                                    type="button"
+                                    className="cal-roster-chip-btn"
+                                    disabled={rosterBusy}
+                                    aria-label={`Restore ${st.name} to this date`}
+                                    title="Restore to this class for this date"
+                                    onClick={() =>
+                                      void handleCalendarRosterAdd(
+                                        selectedEvent,
+                                        st.id,
+                                        st.name
+                                      )
+                                    }
+                                  >
+                                    ↩
+                                  </button>
+                                </span>
+                              );
+                            }
+
+                            return (
+                              <Link
+                                key={`away-${st.id}-${st.overrideId}`}
+                                href={`/students/${st.id}`}
+                                className="badge badge-neutral cal-student-link"
+                                title={awayTooltip}
+                              >
+                                {label}
+                              </Link>
+                            );
+                          })}
                         </div>
                       </>
                     )}
                   </div>
-                );
-              })()}
+              )}
 
               {!selectedEvent.loggedSession && selectedEvent.movedFromLabel && (
                 <p className="sub-text">
@@ -3722,7 +4780,7 @@ export default function CalendarClient({
                           className="btn btn-secondary btn-sm"
                           onClick={() => openIrregularModal({ ev: selectedEvent })}
                         >
-                          Edit Irregular Class
+                          Edit Session
                         </button>
                         <button
                           type="button"
@@ -3732,7 +4790,7 @@ export default function CalendarClient({
                             handleDeleteScheduleOverride(
                               selectedEvent.overrideId!,
                               "single",
-                              "Deleted irregular class"
+                              "Deleted session"
                             )
                           }
                         >
@@ -3747,7 +4805,7 @@ export default function CalendarClient({
                               handleDeleteScheduleOverride(
                                 selectedEvent.overrideId!,
                                 "series",
-                                `Deleted all ${selectedEvent.seriesCount} irregular classes`
+                                `Deleted all ${selectedEvent.seriesCount} sessions`
                               )
                             }
                           >
@@ -4194,7 +5252,7 @@ export default function CalendarClient({
         </div>
       )}
 
-      {/* Pre-schedule / Edit Irregular Class Modal */}
+      {/* Pre-schedule / Edit Session Modal */}
       {irregularOpen && (
         <div
           className="modal-backdrop"
@@ -4204,8 +5262,8 @@ export default function CalendarClient({
             <div className="modal-header">
               <h2 className="modal-title">
                 {editingIrregularId !== null
-                  ? "Edit Irregular Class"
-                  : "Pre-schedule Irregular Class"}
+                  ? "Edit Session"
+                  : "Add Session"}
               </h2>
               <button
                 type="button"
@@ -4425,7 +5483,7 @@ export default function CalendarClient({
                     ? "Saving…"
                     : editingIrregularId !== null
                       ? "Save Changes"
-                      : "Schedule Class"}
+                      : "Add Session"}
                 </button>
               </div>
             </form>

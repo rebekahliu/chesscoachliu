@@ -502,7 +502,7 @@ export function resolveWeekCalendar(
         const defaultTitle =
           cls && studentName
             ? `${cls.name} · ${studentName}`
-            : cls?.name ?? studentName ?? "Irregular Class";
+            : cls?.name ?? studentName ?? "Session";
         const title = ov.title?.trim() ? ov.title.trim() : defaultTitle;
 
         const roster = resolveEventRoster(
