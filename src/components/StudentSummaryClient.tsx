@@ -1243,16 +1243,6 @@ export default function StudentSummaryClient({
                     <button
                       type="button"
                       className="th-sort-btn"
-                      title="Starting USCF rating when classes began"
-                      onClick={() => handleSort("startingRating")}
-                    >
-                      Start{sortIndicator("startingRating")}
-                    </button>
-                  </th>
-                  <th>
-                    <button
-                      type="button"
-                      className="th-sort-btn"
                       onClick={() => handleSort("uscfLive")}
                     >
                       USCF Live{sortIndicator("uscfLive")}
@@ -1304,6 +1294,16 @@ export default function StudentSummaryClient({
                       onClick={() => handleSort("classes")}
                     >
                       Classes{sortIndicator("classes")}
+                    </button>
+                  </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
+                      title="Starting USCF rating when classes began"
+                      onClick={() => handleSort("startingRating")}
+                    >
+                      Start{sortIndicator("startingRating")}
                     </button>
                   </th>
                   <th>
@@ -1523,36 +1523,6 @@ export default function StudentSummaryClient({
                       <td>
                         {student.grade ? (
                           student.grade
-                        ) : (
-                          <span style={{ color: "var(--ink-muted)" }}>—</span>
-                        )}
-                      </td>
-                      <td
-                        className="tabular"
-                        title={(() => {
-                          if (student.startingRating === null) return undefined;
-                          const currentRef = live ?? official;
-                          const parts = [
-                            `Starting USCF: ${student.startingRating}`,
-                          ];
-                          if (currentRef) {
-                            const totalGain =
-                              currentRef.rating - student.startingRating;
-                            parts.push(
-                              `Total gain: ${
-                                totalGain > 0
-                                  ? `+${totalGain}`
-                                  : totalGain < 0
-                                    ? `−${Math.abs(totalGain)}`
-                                    : "0"
-                              }`
-                            );
-                          }
-                          return parts.join(" · ");
-                        })()}
-                      >
-                        {student.startingRating !== null ? (
-                          student.startingRating
                         ) : (
                           <span style={{ color: "var(--ink-muted)" }}>—</span>
                         )}
@@ -1990,6 +1960,36 @@ export default function StudentSummaryClient({
                             </div>
                           );
                         })()}
+                      </td>
+                      <td
+                        className="tabular"
+                        title={(() => {
+                          if (student.startingRating === null) return undefined;
+                          const currentRef = live ?? official;
+                          const parts = [
+                            `Starting USCF: ${student.startingRating}`,
+                          ];
+                          if (currentRef) {
+                            const totalGain =
+                              currentRef.rating - student.startingRating;
+                            parts.push(
+                              `Total gain: ${
+                                totalGain > 0
+                                  ? `+${totalGain}`
+                                  : totalGain < 0
+                                    ? `−${Math.abs(totalGain)}`
+                                    : "0"
+                              }`
+                            );
+                          }
+                          return parts.join(" · ");
+                        })()}
+                      >
+                        {student.startingRating !== null ? (
+                          student.startingRating
+                        ) : (
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
+                        )}
                       </td>
                       <td>
                         {student.city ? (
