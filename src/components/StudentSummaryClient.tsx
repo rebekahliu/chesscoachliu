@@ -131,27 +131,6 @@ const EMPTY_FORM: StudentFormState = {
   classIds: [],
 };
 
-function ExternalLinkIcon() {
-  return (
-    <svg
-      className="external-link-icon"
-      width="12"
-      height="12"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M12.5 9v3.5a1.5 1.5 0 0 1-1.5 1.5H3.5A1.5 1.5 0 0 1 2 12.5V5a1.5 1.5 0 0 1 1.5-1.5H7" />
-      <path d="M10 2h4v4" />
-      <path d="M7.5 8.5 14 2" />
-    </svg>
-  );
-}
-
 function DeltaBadge({ delta }: { delta: number | null }) {
   if (delta === null) return null;
   if (delta > 0) {
@@ -284,7 +263,6 @@ export default function StudentSummaryClient({
   const lastSyncedAt = lastSyncedAtByView[statusView];
   const [search, setSearch] = useState("");
   const [classFilter, setClassFilter] = useState<string>("all");
-  const [genderFilter, setGenderFilter] = useState<string>("all");
   const [sortKey, setSortKey] = useState<SortKey>("name");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [modalOpen, setModalOpen] = useState(false);
@@ -454,11 +432,6 @@ export default function StudentSummaryClient({
           }
         }
       }
-      if (genderFilter === "unset") {
-        if (s.gender !== null) return false;
-      } else if (genderFilter !== "all" && s.gender !== genderFilter) {
-        return false;
-      }
       if (!q) return true;
       const matchesGradeOrCity =
         (s.grade?.toLowerCase().includes(q) ?? false) ||
@@ -498,7 +471,6 @@ export default function StudentSummaryClient({
     statusView,
     search,
     classFilter,
-    genderFilter,
     sortKey,
     sortDir,
   ]);
@@ -956,22 +928,6 @@ export default function StudentSummaryClient({
             </select>
           </div>
         )}
-        <div style={{ minWidth: 138 }}>
-          <label htmlFor="gender-filter" className="sr-only">
-            Filter by gender
-          </label>
-          <select
-            id="gender-filter"
-            className="select"
-            value={genderFilter}
-            onChange={(e) => setGenderFilter(e.target.value)}
-          >
-            <option value="all">All genders</option>
-            <option value="female">Female</option>
-            <option value="male">Male</option>
-            <option value="unset">Unspecified</option>
-          </select>
-        </div>
       </div>
 
       <section className="card">
@@ -991,7 +947,9 @@ export default function StudentSummaryClient({
                   : "Connect your Neon PostgreSQL database to start tracking students."
                 : statusView === "inactive" && inactiveStudents.length === 0
                   ? "Open a student's profile and click Mark Inactive to track only their current USCF rating and USCF standings."
-                  : "Try clearing your search or choosing a different class or gender filter."}
+                  : statusView === "inactive"
+                    ? "Try clearing your search."
+                    : "Try clearing your search or choosing a different class filter."}
             </p>
             {initialStudents.length === 0 && dbReady && (
               <button
@@ -1110,7 +1068,6 @@ export default function StudentSummaryClient({
                               <span className="rating-meta-tag">{liveProv}</span>
                             )}
                             <DeltaBadge delta={live.delta} />
-                            <ExternalLinkIcon />
                           </a>
                         ) : live ? (
                           <>
@@ -1129,7 +1086,6 @@ export default function StudentSummaryClient({
                             aria-label={`Open ${student.name}'s USCF profile (${uscfProfile.memberId})`}
                           >
                             <span>—</span>
-                            <ExternalLinkIcon />
                           </a>
                         ) : (
                           <span style={{ color: "var(--ink-muted)" }}>—</span>
@@ -1526,7 +1482,6 @@ export default function StudentSummaryClient({
                             {liveProv && (
                               <span className="rating-meta-tag">{liveProv}</span>
                             )}
-                            <ExternalLinkIcon />
                           </a>
                         ) : live ? (
                           <>
@@ -1544,7 +1499,6 @@ export default function StudentSummaryClient({
                             aria-label={`Open ${student.name}'s USCF profile (${uscfProfile.memberId})`}
                           >
                             <span>—</span>
-                            <ExternalLinkIcon />
                           </a>
                         ) : (
                           <span style={{ color: "var(--ink-muted)" }}>—</span>
@@ -1607,7 +1561,6 @@ export default function StudentSummaryClient({
                                 </span>
                               )}
                               <DeltaBadge delta={official.delta} />
-                              <ExternalLinkIcon />
                             </a>
                             {officialMonthShort && (
                               <span className="rating-meta-tag">
@@ -1653,7 +1606,6 @@ export default function StudentSummaryClient({
                             aria-label={`Open ${student.name}'s USCF profile (${uscfProfile.memberId})`}
                           >
                             <span>—</span>
-                            <ExternalLinkIcon />
                           </a>
                         ) : (
                           <span style={{ color: "var(--ink-muted)" }}>—</span>
@@ -1672,7 +1624,6 @@ export default function StudentSummaryClient({
                             aria-label={`Open ${student.name}'s chess.com profile (${chessComHandle})`}
                           >
                             <strong>{chessCom.rating}</strong>
-                            <ExternalLinkIcon />
                           </a>
                         ) : chessCom ? (
                           <strong>{chessCom.rating}</strong>
@@ -1685,7 +1636,6 @@ export default function StudentSummaryClient({
                             aria-label={`Open ${student.name}'s chess.com profile (${chessComHandle})`}
                           >
                             <span>—</span>
-                            <ExternalLinkIcon />
                           </a>
                         ) : (
                           <span style={{ color: "var(--ink-muted)" }}>—</span>

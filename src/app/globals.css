@@ -1712,16 +1712,6 @@ code {
   color: var(--ink-muted);
 }
 
-.external-link-icon {
-  display: inline-block;
-  flex-shrink: 0;
-  color: var(--ink-muted);
-}
-
-.rating-profile-link:hover .external-link-icon {
-  color: var(--accent);
-}
-
 /* Monthly Payments Bookkeeping */
 .month-controls {
   display: flex;
