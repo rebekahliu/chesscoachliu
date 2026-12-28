@@ -51,6 +51,7 @@ type SortKey =
   | "age"
   | "grade"
   | "city"
+  | "startDate"
   | "startingRating"
   | "uscfLive"
   | "totalChange"
@@ -236,6 +237,8 @@ function getSortValue(student: StudentSummaryDto, key: SortKey): string | number
       return getGradeSortKey(student.grade);
     case "city":
       return student.city ? student.city.toLowerCase() : null;
+    case "startDate":
+      return student.startDate ?? null;
     case "startingRating":
       return student.startingRating ?? null;
     case "uscfLive":
@@ -507,6 +510,7 @@ export default function StudentSummaryClient({
       setClassFilter("all");
       if (
         sortKey !== "name" &&
+        sortKey !== "startDate" &&
         sortKey !== "startingRating" &&
         sortKey !== "uscfLive" &&
         sortKey !== "totalChange"
@@ -514,7 +518,7 @@ export default function StudentSummaryClient({
         setSortKey("name");
         setSortDir("asc");
       }
-    } else if (sortKey === "totalChange") {
+    } else if (sortKey === "totalChange" || sortKey === "startDate") {
       setSortKey("name");
       setSortDir("asc");
     }
@@ -1018,6 +1022,15 @@ export default function StudentSummaryClient({
                     <button
                       type="button"
                       className="th-sort-btn"
+                      onClick={() => handleSort("startDate")}
+                    >
+                      Start Date{sortIndicator("startDate")}
+                    </button>
+                  </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="th-sort-btn"
                       title="Starting USCF rating when classes began"
                       onClick={() => handleSort("startingRating")}
                     >
@@ -1113,6 +1126,13 @@ export default function StudentSummaryClient({
                         >
                           {student.name}
                         </Link>
+                      </td>
+                      <td className="tabular">
+                        {student.startDate ? (
+                          formatDateOnly(student.startDate)
+                        ) : (
+                          <span style={{ color: "var(--ink-muted)" }}>—</span>
+                        )}
                       </td>
                       <td
                         className="tabular"
